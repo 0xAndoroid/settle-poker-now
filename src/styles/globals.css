@@ -12,7 +12,7 @@
     --surface: 43 45 58;
     --surface-2: 51 54 72;
     --surface-3: 63 68 91;
-    --surface-soft: 24 25 33;
+    --seg-track: rgb(var(--bg));
     --seg-thumb: rgb(var(--surface-3));
 
     --fg: 225 227 228;
@@ -78,7 +78,7 @@
       --surface: 255 255 255;
       --surface-2: 248 249 252;
       --surface-3: 228 230 237;
-      --surface-soft: 235 236 242;
+      --seg-track: rgb(var(--surface-3));
       --seg-thumb: rgb(var(--surface));
 
       --fg: 43 45 58;
@@ -435,7 +435,7 @@
   .field {
     display: block;
     width: 100%;
-    background: rgb(var(--surface-soft));
+    background: rgb(var(--surface-2));
     border: 1px solid var(--hairline);
     border-radius: 6px;
     color: rgb(var(--fg));
@@ -590,7 +590,7 @@
     flex-shrink: 0;
     border-radius: 999px;
     border: 1.5px solid var(--hairline);
-    background: rgb(var(--surface-soft));
+    background: rgb(var(--surface-3));
     cursor: pointer;
     transition:
       background 200ms var(--ease-out),
