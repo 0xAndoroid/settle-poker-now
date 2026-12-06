@@ -73,7 +73,7 @@ export function AliasPanel({
   };
 
   return (
-    <section aria-labelledby="alias-heading" className="card kc-purple">
+    <section aria-labelledby="alias-heading" className="card kc-blue">
       <div className="card-header">
         <span id="alias-heading" className="ticker-label-strong">
           aliases

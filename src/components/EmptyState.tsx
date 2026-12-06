@@ -45,7 +45,7 @@ export function EmptyState({
     <div className="mx-auto max-w-3xl px-4 sm:px-6 py-12 sm:py-20 stagger">
       <div className="mb-10 sm:mb-12">
         <p className="ticker-label mb-4 flex items-center gap-3">
-          <span aria-hidden="true" className="inline-block h-px w-7 bg-warn-mark" />
+          <span aria-hidden="true" className="inline-block h-px w-7 bg-accent" />
           poker night settlement · {VERSION_LABEL}
         </p>
         <h2 className="font-sans font-[800] text-[38px] sm:text-[58px] leading-[0.98] tracking-[-0.03em] text-balance max-w-[17ch]">

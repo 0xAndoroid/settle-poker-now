@@ -147,7 +147,7 @@ export function MobileTabs(props: MobileTabsProps) {
                   <span
                     className={cn(
                       'num text-[10px] font-semibold transition-colors duration-200',
-                      props.active === t.key ? 'text-fg-dim' : 'text-fg-mute'
+                      props.active === t.key ? 'text-fg' : 'text-fg-mute'
                     )}
                   >
                     {t.badge}

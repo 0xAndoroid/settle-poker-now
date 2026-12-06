@@ -143,7 +143,7 @@ export function SettlementPanel({
   }
 
   return (
-    <section aria-labelledby="settlement-heading" className="card kc-yellow">
+    <section aria-labelledby="settlement-heading" className="card kc-blue">
       <div className="card-header">
         <span id="settlement-heading" className="ticker-label-strong min-w-0">
           payments
