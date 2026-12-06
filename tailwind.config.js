@@ -17,7 +17,7 @@ export default {
         mono: ['ui-monospace', 'SFMono-Regular', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
       },
       colors: {
-        // Andromeda Slate palette (dark & light); see globals.css for the
+        // Telegram palette (Night dark & Day light); see globals.css for the
         // source triples and alpha line tokens. Fixed-alpha entries
         // intentionally do not compose with slash-opacity modifiers.
         bg: 'rgb(var(--bg) / <alpha-value>)',
@@ -35,18 +35,18 @@ export default {
         fg: 'rgb(var(--fg) / <alpha-value>)',
         'fg-dim': 'rgb(var(--fg-dim) / <alpha-value>)',
         'fg-mute': 'rgb(var(--fg-mute) / <alpha-value>)',
-        faint: 'rgb(var(--faint) / <alpha-value>)',
-        primary: 'rgb(var(--primary) / <alpha-value>)',
-        'on-primary': 'rgb(var(--on-primary) / <alpha-value>)',
+        faint: 'var(--faint)',
+        primary: 'rgb(var(--accent) / <alpha-value>)',
+        'on-primary': 'rgb(var(--on-accent) / <alpha-value>)',
         'accent-fill': 'rgb(var(--accent) / <alpha-value>)',
         'on-accent': 'rgb(var(--on-accent) / <alpha-value>)',
         accent: 'rgb(var(--blue) / <alpha-value>)',
         gain: 'rgb(var(--green) / <alpha-value>)',
         loss: 'rgb(var(--red) / <alpha-value>)',
-        warn: 'rgb(var(--yellow) / <alpha-value>)',
-        live: 'rgb(var(--purple) / <alpha-value>)',
+        warn: 'rgb(var(--orange) / <alpha-value>)',
+        live: 'rgb(var(--blue) / <alpha-value>)',
         forced: 'rgb(var(--orange) / <alpha-value>)',
-        'warn-mark': 'rgb(var(--yellow-mark) / <alpha-value>)',
+        'warn-mark': 'rgb(var(--orange-mark) / <alpha-value>)',
         'loss-mark': 'rgb(var(--red-mark) / <alpha-value>)',
       },
       letterSpacing: {

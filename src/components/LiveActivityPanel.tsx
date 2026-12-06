@@ -46,7 +46,7 @@ export function LiveActivityPanel({
   ].sort((a, b) => b.createdAt - a.createdAt);
 
   return (
-    <section className="card kc-purple" aria-labelledby="live-activity-heading">
+    <section className="card kc-blue" aria-labelledby="live-activity-heading">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

@@ -102,7 +102,7 @@ export function LiveFinalizePanel({
           disabled={finalizing}
         />
       )}
-      <div className="card kc-yellow">
+      <div className="card kc-blue">
         <div className="card-header">
           <span className="ticker-label-strong">finalize</span>
           {!canFinalize && !finalizing && (

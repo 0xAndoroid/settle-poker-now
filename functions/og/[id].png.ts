@@ -168,10 +168,10 @@ interface PaymentRowParams {
 
 function renderRow({ layout, index, fromName, toName, amount, completed }: PaymentRowParams): string {
   const y = layout.y0 + index * layout.dy;
-  const fromColor = completed ? '#9ca0b5' : '#ff7a8f';
-  const toColor = completed ? '#9ca0b5' : '#9ed06c';
-  const arrowColor = completed ? '#3a3a3c' : '#7e8294';
-  const amountColor = completed ? '#9ca0b5' : '#e1e3e4';
+  const fromColor = completed ? '#8d8e93' : '#eb5545';
+  const toColor = completed ? '#8d8e93' : '#30cf30';
+  const arrowColor = completed ? '#3a3a3c' : '#8d8e93';
+  const amountColor = completed ? '#8d8e93' : '#ffffff';
 
   // Monospace char width is roughly fontSize * 0.6 for JetBrains Mono.
   const charW = layout.fontSize * 0.6;
@@ -195,7 +195,7 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
   if (completed) {
     const strikeY = y - layout.fontSize * 0.32;
     lines.push(
-      `<line x1="${fromX}" y1="${strikeY}" x2="${amountX}" y2="${strikeY}" stroke="#9ca0b5" stroke-width="1.5" stroke-opacity="0.6" />`
+      `<line x1="${fromX}" y1="${strikeY}" x2="${amountX}" y2="${strikeY}" stroke="#8d8e93" stroke-width="1.5" stroke-opacity="0.6" />`
     );
   }
   return lines.join('');
@@ -218,12 +218,12 @@ function renderSvg(snap: DbGameSnapshot): string {
 
   const overflowText =
     overflow > 0
-      ? `<text x="${W / 2}" y="${H - 64}" font-family="JetBrains Mono" font-size="20" font-weight="600" fill="#9ca0b5" text-anchor="middle">+${overflow} more payment${overflow === 1 ? '' : 's'}</text>`
+      ? `<text x="${W / 2}" y="${H - 64}" font-family="JetBrains Mono" font-size="20" font-weight="600" fill="#8d8e93" text-anchor="middle">+${overflow} more payment${overflow === 1 ? '' : 's'}</text>`
       : '';
 
   const emptyMessage =
     visiblePayments.length === 0
-      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#9ca0b5" text-anchor="middle" letter-spacing="6">already settled.</text>`
+      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#8d8e93" text-anchor="middle" letter-spacing="6">already settled.</text>`
       : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -232,7 +232,7 @@ function renderSvg(snap: DbGameSnapshot): string {
   ${rowsSvg}
   ${overflowText}
   ${emptyMessage}
-  <text x="${W - 36}" y="${H - 28}" font-family="JetBrains Mono" font-size="16" font-weight="500" fill="#e1e3e4" fill-opacity="0.32" text-anchor="end" letter-spacing="1">settle.andrew.ee</text>
+  <text x="${W - 36}" y="${H - 28}" font-family="JetBrains Mono" font-size="16" font-weight="500" fill="#ffffff" fill-opacity="0.32" text-anchor="end" letter-spacing="1">settle.andrew.ee</text>
 </svg>`;
 }
 
