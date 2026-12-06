@@ -176,7 +176,7 @@ function UnitSwitch({
       <div
         role="radiogroup"
         aria-label="Ledger value unit"
-        className="flex rounded-[7px] border border-line bg-surface-soft p-0.5"
+        className="flex rounded-[7px] border border-line bg-seg-track p-0.5"
       >
         <UnitButton
           label="dollars"

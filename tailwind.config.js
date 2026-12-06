@@ -24,7 +24,7 @@ export default {
         surface: 'rgb(var(--surface) / <alpha-value>)',
         'surface-2': 'rgb(var(--surface-2) / <alpha-value>)',
         'surface-3': 'rgb(var(--surface-3) / <alpha-value>)',
-        'surface-soft': 'rgb(var(--surface-soft) / <alpha-value>)',
+        'seg-track': 'var(--seg-track)',
         'seg-thumb': 'var(--seg-thumb)',
         backdrop: 'var(--backdrop)',
         'fill-1': 'rgb(var(--line-rgb) / 0.04)',

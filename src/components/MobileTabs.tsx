@@ -119,7 +119,7 @@ export function MobileTabs(props: MobileTabsProps) {
         <div
           role="tablist"
           aria-label="Switch sections"
-          className="relative flex rounded-[8px] border border-line bg-surface-soft p-1"
+          className="relative flex rounded-[8px] border border-line bg-seg-track p-1"
         >
           <span
             aria-hidden="true"
