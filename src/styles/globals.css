@@ -8,10 +8,10 @@
      * Andromeda Slate (dark default; light override below).
      * RGB triples (no `rgb(...)` wrapper) so Tailwind can compose with alpha.
      */
-    --bg: 30 32 41;
-    --surface: 43 45 58;
-    --surface-2: 51 54 72;
-    --surface-3: 63 68 91;
+    --bg: 0 0 0;
+    --surface: 28 28 29;
+    --surface-2: 44 44 46;
+    --surface-3: 58 58 60;
     --seg-track: rgb(var(--bg));
     --seg-thumb: rgb(var(--surface-3));
 
@@ -50,7 +50,7 @@
     --selection: rgb(109 202 232 / 0.3);
     --pill-tint: 0.14;
     --check-ink: var(--bg);
-    --backdrop: rgb(15 16 22 / 0.68);
+    --backdrop: rgb(0 0 0 / 0.5);
 
     /* Type — one sans stack everywhere; mono is reserved for money, URLs
        and IDs, never prose. */
@@ -59,7 +59,7 @@
       'Segoe UI', sans-serif;
     --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
 
-    --shadow-float: 0 12px 32px -12px rgb(10 11 16 / 0.6);
+    --shadow-float: 0 12px 32px -12px rgb(0 0 0 / 0.6);
 
     /* Motion vocabulary. The spring is a sampled damped physical spring
        (~4% overshoot, quick settle) — keep the provenance when retuning.
@@ -74,10 +74,10 @@
 
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: 241 242 247;
+      --bg: 239 239 244;
       --surface: 255 255 255;
-      --surface-2: 248 249 252;
-      --surface-3: 228 230 237;
+      --surface-2: 247 247 247;
+      --surface-3: 229 229 234;
       --seg-track: rgb(var(--surface-3));
       --seg-thumb: rgb(var(--surface));
 

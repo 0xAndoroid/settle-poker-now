@@ -102,7 +102,7 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
         loadSystemFonts: false,
       },
       fitTo: { mode: 'width', value: W },
-      background: '#1e2029',
+      background: '#000000',
     });
     pngBytes = resvg.render().asPng();
   } catch (err) {
@@ -170,7 +170,7 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
   const y = layout.y0 + index * layout.dy;
   const fromColor = completed ? '#9ca0b5' : '#ff7a8f';
   const toColor = completed ? '#9ca0b5' : '#9ed06c';
-  const arrowColor = completed ? '#3f445b' : '#7e8294';
+  const arrowColor = completed ? '#3a3a3c' : '#7e8294';
   const amountColor = completed ? '#9ca0b5' : '#e1e3e4';
 
   // Monospace char width is roughly fontSize * 0.6 for JetBrains Mono.
@@ -228,7 +228,7 @@ function renderSvg(snap: DbGameSnapshot): string {
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#1e2029" />
+  <rect width="${W}" height="${H}" fill="#000000" />
   ${rowsSvg}
   ${overflowText}
   ${emptyMessage}
