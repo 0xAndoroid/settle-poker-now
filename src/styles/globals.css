@@ -468,7 +468,7 @@
     gap: 6px;
     padding: 3px 8px;
     border: 1px solid var(--edge);
-    background: rgb(var(--surface-3));
+    background: var(--seg-track);
     color: rgb(var(--fg-dim));
     font-family: var(--sans);
     font-size: 9.5px;
@@ -510,8 +510,7 @@
     color: rgb(var(--orange));
   }
 
-  /* On raised surface-2 overlays, dark red/purple inks drop below 4.5:1 on
-     their 14% tint; keep border + ink over surface-2 directly (4.79:1+). */
+  /* Untinted pills on raised surface-2 overlays (DESIGN.md: tinted pills sit on --bg or --surface only). */
   .card-float .pill-loss,
   .card-float .pill-live {
     background: transparent;
