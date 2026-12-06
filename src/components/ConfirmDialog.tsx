@@ -27,7 +27,7 @@ export function ConfirmDialog({
       <button
         type="button"
         aria-label="Cancel"
-        className="veil-in absolute inset-0 cursor-default bg-bg/70"
+        className="veil-in absolute inset-0 cursor-default bg-backdrop"
         onClick={() => onClose(false)}
       />
       <section
@@ -55,7 +55,7 @@ export function ConfirmDialog({
             className={cn(
               'btn h-11',
               tone === 'danger'
-                ? 'border-loss/60 text-loss hover:border-loss hover:text-loss'
+                ? 'bg-transparent border-loss/60 text-loss hover:bg-transparent hover:border-loss hover:text-loss'
                 : 'btn-fill'
             )}
             onClick={() => onClose(true)}

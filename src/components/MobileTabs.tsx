@@ -123,7 +123,7 @@ export function MobileTabs(props: MobileTabsProps) {
         >
           <span
             aria-hidden="true"
-            className="absolute inset-y-1 rounded-[6px] bg-[rgb(var(--hairline)/0.13)] transition-transform duration-[420ms] [transition-timing-function:var(--spring)] will-change-transform"
+            className="absolute inset-y-1 rounded-[6px] bg-seg-thumb transition-transform duration-[420ms] [transition-timing-function:var(--spring)] will-change-transform"
             style={{
               width: `calc((100% - 8px) / ${tabs.length})`,
               transform: `translateX(${activeIndex * 100}%)`,
@@ -147,7 +147,7 @@ export function MobileTabs(props: MobileTabsProps) {
                   <span
                     className={cn(
                       'num text-[10px] font-semibold transition-colors duration-200',
-                      props.active === t.key ? 'text-fg-dim' : 'text-fg-mute/70'
+                      props.active === t.key ? 'text-fg-dim' : 'text-fg-mute'
                     )}
                   >
                     {t.badge}
@@ -156,7 +156,7 @@ export function MobileTabs(props: MobileTabsProps) {
                 {t.alert === true && (
                   <span
                     aria-label="needs attention"
-                    className="self-center h-1.5 w-1.5 rounded-full bg-loss"
+                    className="self-center h-1.5 w-1.5 rounded-full bg-loss-mark"
                   />
                 )}
               </span>

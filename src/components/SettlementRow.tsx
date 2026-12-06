@@ -142,13 +142,13 @@ export function SettlementRow({
               isCompleted && 'line-through opacity-60'
             )}
           >
-            <span className="font-medium text-loss/90 truncate flex-shrink min-w-0" title={fromName}>
+            <span className="font-medium text-loss truncate flex-shrink min-w-0" title={fromName}>
               {fromName}
             </span>
             <span aria-hidden="true" className="text-fg-mute/80 shrink-0">
               →
             </span>
-            <span className="font-medium text-gain/90 truncate flex-shrink min-w-0" title={toName}>
+            <span className="font-medium text-gain truncate flex-shrink min-w-0" title={toName}>
               {toName}
             </span>
             {forced && (
