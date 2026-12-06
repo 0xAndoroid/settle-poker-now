@@ -24,7 +24,7 @@ export function HostRecoveryPanel({
         <p className="ticker-label-strong text-loss">delete table</p>
         <button
           type="button"
-          className="btn btn-sm border-loss text-loss"
+          className="btn btn-sm bg-transparent border-loss text-loss hover:bg-transparent hover:border-loss"
           onClick={onDelete}
           disabled={deleting}
         >

@@ -374,7 +374,7 @@
       filter 180ms var(--ease-out),
       transform 300ms var(--spring);
   }
-  .btn:hover:not(:disabled) {
+  .btn:hover:where(:not(:disabled)) {
     background: rgb(var(--line-rgb) / 0.09);
     border-color: rgb(var(--line-rgb) / 0.22);
   }
