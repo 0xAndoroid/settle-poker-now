@@ -5,27 +5,52 @@
 @layer base {
   :root {
     /*
-     * Flat night-indigo canvas + solid surface steps — DESIGN.md v2.
+     * Andromeda Slate (dark default; light override below).
      * RGB triples (no `rgb(...)` wrapper) so Tailwind can compose with alpha.
      */
-    --bg: 13 15 22;
-    --surface: 20 22 31;
-    --surface-2: 23 26 37;
-    --surface-soft: 18 20 29;
-    --hairline: 255 255 255;
-    --fg: 236 238 246;
-    --fg-dim: 160 164 184;
-    --fg-mute: 115 120 141;
+    --bg: 30 32 41;
+    --surface: 43 45 58;
+    --surface-2: 51 54 72;
+    --surface-3: 63 68 91;
+    --surface-soft: 24 25 33;
+    --seg-thumb: rgb(var(--surface-3));
 
-    /* Sonokai Andromeda accents — one meaning each, never decorative:
-       green = money received · red = money paid · yellow = primary action / warning
-       blue = interactive · purple = live/realtime · orange = forced rule */
-    --green: 158 208 114;
-    --yellow: 231 198 100;
-    --blue: 118 204 224;
-    --purple: 179 157 243;
-    --red: 252 93 124;
-    --orange: 243 150 96;
+    --fg: 225 227 228;
+    --fg-dim: 176 179 195;
+    --fg-mute: 156 160 181;
+    --faint: 126 130 148;
+
+    --line-rgb: 255 255 255;
+    --edge: rgb(255 255 255 / 0.08);
+    --hairline: rgb(255 255 255 / 0.13);
+    --row-line: rgb(255 255 255 / 0.06);
+
+    /* Andromeda Slate accents — inks (4.5:1 text/icons) and marks (3:1 dots/bars/fills):
+       green = money received · red = money paid · primary/yellow = primary CTA / attention
+       accent/blue = interactive · purple = live/realtime · orange = forced rule */
+    --accent: 109 202 232;
+    --on-accent: 12 37 48;
+    --primary: 237 199 99;
+    --on-primary: 36 27 0;
+
+    --blue: 109 202 232;
+    --yellow: 237 199 99;
+    --green: 158 208 108;
+    --orange: 248 152 96;
+    --red: 255 122 143;
+    --purple: 190 154 241;
+
+    --blue-mark: 109 202 232;
+    --yellow-mark: 237 199 99;
+    --green-mark: 158 208 108;
+    --purple-mark: 187 151 238;
+    --orange-mark: 248 152 96;
+    --red-mark: 251 97 126;
+
+    --selection: rgb(109 202 232 / 0.3);
+    --pill-tint: 0.14;
+    --check-ink: var(--bg);
+    --backdrop: rgb(15 16 22 / 0.68);
 
     /* Type — one sans stack everywhere; mono is reserved for money, URLs
        and IDs, never prose. */
@@ -34,7 +59,7 @@
       'Segoe UI', sans-serif;
     --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
 
-    --shadow-float: 0 12px 32px -12px rgb(3 5 12 / 0.6);
+    --shadow-float: 0 12px 32px -12px rgb(10 11 16 / 0.6);
 
     /* Motion vocabulary. The spring is a sampled damped physical spring
        (~4% overshoot, quick settle) — keep the provenance when retuning.
@@ -45,6 +70,55 @@
     --spring: cubic-bezier(0.34, 1.36, 0.42, 1);
 
     color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: 241 242 247;
+      --surface: 255 255 255;
+      --surface-2: 248 249 252;
+      --surface-3: 228 230 237;
+      --surface-soft: 235 236 242;
+      --seg-thumb: rgb(var(--surface));
+
+      --fg: 43 45 58;
+      --fg-dim: 70 73 100;
+      --fg-mute: 90 94 122;
+      --faint: 126 130 150;
+
+      --line-rgb: 43 45 58;
+      --edge: rgb(43 45 58 / 0.1);
+      --hairline: rgb(43 45 58 / 0.16);
+      --row-line: rgb(43 45 58 / 0.07);
+
+      --accent: 1 114 205;
+      --on-accent: 255 255 255;
+      --primary: 243 196 67;
+      --on-primary: 42 32 0;
+
+      --blue: 2 97 176;
+      --yellow: 125 91 4;
+      --green: 25 112 17;
+      --orange: 159 70 2;
+      --red: 185 26 73;
+      --purple: 119 71 183;
+
+      --blue-mark: 42 133 223;
+      --yellow-mark: 169 123 1;
+      --green-mark: 65 147 57;
+      --purple-mark: 153 107 222;
+      --orange-mark: 209 99 25;
+      --red-mark: 228 74 107;
+
+      --selection: rgb(42 133 223 / 0.22);
+      --pill-tint: 0.12;
+      --check-ink: var(--on-accent);
+      --backdrop: rgb(43 45 58 / 0.32);
+
+      --shadow-float: 0 12px 32px -12px rgb(43 45 58 / 0.22);
+
+      color-scheme: light;
+    }
   }
 
   @supports (animation-timing-function: linear(0, 1)) {
@@ -99,7 +173,7 @@
   }
 
   *::selection {
-    background: rgb(var(--blue) / 0.22);
+    background: var(--selection);
     color: rgb(var(--fg));
   }
 
@@ -111,11 +185,11 @@
     background: transparent;
   }
   *::-webkit-scrollbar-thumb {
-    background: rgb(var(--hairline) / 0.14);
+    background: rgb(var(--line-rgb) / 0.14);
     border-radius: 999px;
   }
   *::-webkit-scrollbar-thumb:hover {
-    background: rgb(var(--hairline) / 0.24);
+    background: rgb(var(--line-rgb) / 0.24);
   }
 
   button,
@@ -177,7 +251,7 @@
   .card {
     position: relative;
     background: rgb(var(--surface));
-    border: 1px solid rgb(var(--hairline) / 0.07);
+    border: 1px solid var(--edge);
     border-radius: 8px;
     overflow: clip;
   }
@@ -187,6 +261,11 @@
     border-radius: 10px;
     box-shadow: var(--shadow-float);
   }
+  /* On raised surface-2 overlays (and tinted wells within them), step
+     tertiary ticker labels up to muted (--fg-dim) so contrast stays ≥ 4.5:1. */
+  .card-float .ticker-label {
+    color: rgb(var(--fg-dim));
+  }
 
   .card-header {
     display: flex;
@@ -194,7 +273,7 @@
     justify-content: space-between;
     gap: 12px;
     padding: 13px 18px;
-    border-bottom: 1px solid rgb(var(--hairline) / 0.07);
+    border-bottom: 1px solid var(--edge);
   }
 
   .card-header > .ticker-label-strong:first-child {
@@ -209,26 +288,26 @@
     width: 20px;
     height: 1px;
     flex-shrink: 0;
-    background: var(--kc, rgb(var(--hairline) / 0.28));
+    background: var(--kc, rgb(var(--line-rgb) / 0.28));
   }
 
   .kc-yellow {
-    --kc: rgb(var(--yellow));
+    --kc: rgb(var(--yellow-mark));
   }
   .kc-green {
-    --kc: rgb(var(--green));
+    --kc: rgb(var(--green-mark));
   }
   .kc-blue {
-    --kc: rgb(var(--blue));
+    --kc: rgb(var(--blue-mark));
   }
   .kc-purple {
-    --kc: rgb(var(--purple));
+    --kc: rgb(var(--purple-mark));
   }
   .kc-orange {
-    --kc: rgb(var(--orange));
+    --kc: rgb(var(--orange-mark));
   }
   .kc-red {
-    --kc: rgb(var(--red));
+    --kc: rgb(var(--red-mark));
   }
 
   /* Collapsible card body — 0fr → 1fr grid row so height animates without
@@ -279,9 +358,9 @@
     padding: 0 16px;
     height: 40px;
     white-space: nowrap;
-    background: rgb(var(--hairline) / 0.05);
+    background: rgb(var(--line-rgb) / 0.05);
     color: rgb(var(--fg));
-    border: 1px solid rgb(var(--hairline) / 0.1);
+    border: 1px solid var(--hairline);
     border-radius: 6px;
     font-family: var(--sans);
     font-size: 13px;
@@ -295,9 +374,9 @@
       filter 180ms var(--ease-out),
       transform 300ms var(--spring);
   }
-  .btn:hover:not(:disabled) {
-    background: rgb(var(--hairline) / 0.09);
-    border-color: rgb(var(--hairline) / 0.18);
+  .btn:hover:where(:not(:disabled)) {
+    background: rgb(var(--line-rgb) / 0.09);
+    border-color: rgb(var(--line-rgb) / 0.22);
   }
   .btn:active:not(:disabled) {
     transform: scale(0.96);
@@ -309,21 +388,21 @@
   }
 
   .btn-fill {
-    background: rgb(var(--yellow));
-    color: #181302;
+    background: rgb(var(--primary));
+    color: rgb(var(--on-primary));
     font-weight: 680;
     border-color: transparent;
   }
   .btn-fill:hover:not(:disabled) {
-    background: rgb(var(--yellow));
+    background: rgb(var(--primary));
     border-color: transparent;
     filter: brightness(1.06);
   }
   .btn-fill:disabled {
     opacity: 1;
-    background: rgb(var(--hairline) / 0.06);
+    background: rgb(var(--line-rgb) / 0.06);
     color: rgb(var(--fg-mute));
-    border-color: rgb(var(--hairline) / 0.08);
+    border-color: var(--edge);
   }
 
   .btn-ghost {
@@ -338,7 +417,7 @@
     font-weight: 700;
   }
   .btn-ghost:hover:not(:disabled) {
-    background: rgb(var(--hairline) / 0.06);
+    background: rgb(var(--line-rgb) / 0.06);
     color: rgb(var(--fg));
     border-color: transparent;
   }
@@ -357,7 +436,7 @@
     display: block;
     width: 100%;
     background: rgb(var(--surface-soft));
-    border: 1px solid rgb(var(--hairline) / 0.1);
+    border: 1px solid var(--hairline);
     border-radius: 6px;
     color: rgb(var(--fg));
     padding: 10px 12px;
@@ -372,7 +451,7 @@
   }
   .field:focus {
     outline: none;
-    border-color: rgb(var(--blue) / 0.55);
+    border-color: rgb(var(--blue) / 0.65);
   }
 
   /* iOS Safari zooms the page when a focused text control renders below
@@ -388,10 +467,15 @@
   }
 
   .select-field {
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%23a0a4b8' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%23b0b3c3' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
     background-repeat: no-repeat;
     background-position: right 12px center;
     appearance: none;
+  }
+  @media (prefers-color-scheme: light) {
+    .select-field {
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%23464964' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    }
   }
 
   .pill {
@@ -399,8 +483,8 @@
     align-items: center;
     gap: 6px;
     padding: 3px 8px;
-    border: 1px solid rgb(var(--hairline) / 0.12);
-    background: rgb(var(--surface-soft));
+    border: 1px solid var(--edge);
+    background: rgb(var(--surface-3));
     color: rgb(var(--fg-dim));
     font-family: var(--sans);
     font-size: 9.5px;
@@ -412,34 +496,41 @@
   }
 
   .pill-gain {
-    background: rgb(var(--green) / 0.1);
-    border-color: rgb(var(--green) / 0.32);
+    background: rgb(var(--green-mark) / var(--pill-tint));
+    border-color: rgb(var(--green-mark) / 0.32);
     color: rgb(var(--green));
   }
   .pill-loss {
-    background: rgb(var(--red) / 0.1);
-    border-color: rgb(var(--red) / 0.32);
+    background: rgb(var(--red-mark) / var(--pill-tint));
+    border-color: rgb(var(--red-mark) / 0.32);
     color: rgb(var(--red));
   }
   .pill-accent {
-    background: rgb(var(--blue) / 0.1);
-    border-color: rgb(var(--blue) / 0.32);
+    background: rgb(var(--blue-mark) / var(--pill-tint));
+    border-color: rgb(var(--blue-mark) / 0.32);
     color: rgb(var(--blue));
   }
   .pill-live {
-    background: rgb(var(--purple) / 0.1);
-    border-color: rgb(var(--purple) / 0.32);
+    background: rgb(var(--purple-mark) / var(--pill-tint));
+    border-color: rgb(var(--purple-mark) / 0.32);
     color: rgb(var(--purple));
   }
   .pill-warn {
-    background: rgb(var(--yellow) / 0.1);
-    border-color: rgb(var(--yellow) / 0.32);
+    background: rgb(var(--yellow-mark) / var(--pill-tint));
+    border-color: rgb(var(--yellow-mark) / 0.32);
     color: rgb(var(--yellow));
   }
   .pill-forced {
-    background: rgb(var(--orange) / 0.1);
-    border-color: rgb(var(--orange) / 0.32);
+    background: rgb(var(--orange-mark) / var(--pill-tint));
+    border-color: rgb(var(--orange-mark) / 0.32);
     color: rgb(var(--orange));
+  }
+
+  /* On raised surface-2 overlays, dark red/purple inks drop below 4.5:1 on
+     their 14% tint; keep border + ink over surface-2 directly (4.79:1+). */
+  .card-float .pill-loss,
+  .card-float .pill-live {
+    background: transparent;
   }
 
   .checkbox-poker {
@@ -447,8 +538,8 @@
     -webkit-appearance: none;
     width: 19px;
     height: 19px;
-    border: 1.5px solid rgb(var(--hairline) / 0.22);
-    background: rgb(var(--hairline) / 0.04);
+    border: 1.5px solid rgb(var(--line-rgb) / 0.22);
+    background: rgb(var(--line-rgb) / 0.04);
     border-radius: 6px;
     cursor: pointer;
     display: inline-flex;
@@ -459,7 +550,7 @@
       background 160ms var(--ease-out);
   }
   .checkbox-poker:hover:not(:disabled) {
-    border-color: rgb(var(--green) / 0.7);
+    border-color: rgb(var(--green-mark) / 0.7);
   }
   .checkbox-poker:checked {
     background: rgb(var(--green));
@@ -470,8 +561,8 @@
     content: '';
     width: 10px;
     height: 6px;
-    border-left: 2px solid rgb(13 15 22);
-    border-bottom: 2px solid rgb(13 15 22);
+    border-left: 2px solid rgb(var(--check-ink));
+    border-bottom: 2px solid rgb(var(--check-ink));
     transform: rotate(-45deg) translate(1px, -1px);
   }
   .checkbox-poker:disabled {
@@ -498,8 +589,8 @@
     height: 23px;
     flex-shrink: 0;
     border-radius: 999px;
-    border: 1.5px solid rgb(var(--hairline) / 0.18);
-    background: rgb(var(--hairline) / 0.05);
+    border: 1.5px solid var(--hairline);
+    background: rgb(var(--surface-soft));
     cursor: pointer;
     transition:
       background 200ms var(--ease-out),
@@ -519,15 +610,15 @@
       background 200ms var(--ease-out);
   }
   .switch-poker:hover:not(:disabled) {
-    border-color: rgb(var(--hairline) / 0.3);
+    border-color: rgb(var(--line-rgb) / 0.3);
   }
   .switch-poker:checked {
-    background: rgb(var(--blue) / 0.16);
-    border-color: rgb(var(--blue) / 0.5);
+    background: rgb(var(--accent));
+    border-color: rgb(var(--accent));
   }
   .switch-poker:checked::after {
     transform: translateX(15px);
-    background: rgb(var(--blue));
+    background: rgb(var(--on-accent));
   }
   .switch-poker:disabled {
     opacity: 0.4;
@@ -553,8 +644,8 @@
     justify-content: center;
     width: 28px;
     height: 28px;
-    border: 1px solid rgb(var(--hairline) / 0.1);
-    background: rgb(var(--hairline) / 0.04);
+    border: 1px solid var(--edge);
+    background: rgb(var(--line-rgb) / 0.04);
     border-radius: 6px;
     color: rgb(var(--fg-dim));
     cursor: pointer;
@@ -566,8 +657,8 @@
   }
   .payment-icon:hover {
     color: rgb(var(--blue));
-    border-color: rgb(var(--blue) / 0.5);
-    background: rgb(var(--blue) / 0.1);
+    border-color: rgb(var(--blue-mark) / 0.5);
+    background: rgb(var(--blue-mark) / var(--pill-tint));
   }
   .payment-icon:active {
     transform: scale(0.96);
@@ -593,7 +684,7 @@
     width: 6px;
     height: 6px;
     border-radius: 999px;
-    background: rgb(var(--purple));
+    background: rgb(var(--purple-mark));
     animation: live 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -604,7 +695,7 @@
 
   .hr {
     height: 1px;
-    background: rgb(var(--hairline) / 0.07);
+    background: var(--row-line);
     border: 0;
   }
 

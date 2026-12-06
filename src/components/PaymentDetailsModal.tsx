@@ -70,7 +70,7 @@ export function PaymentDetailsModal({
       <button
         type="button"
         aria-label="Cancel"
-        className="veil-in fixed inset-0 cursor-default bg-bg/70"
+        className="veil-in fixed inset-0 cursor-default bg-backdrop"
         onClick={onCancel}
       />
       <section
@@ -83,7 +83,7 @@ export function PaymentDetailsModal({
           <span id="payment-details-title" className="ticker-label-strong text-accent">
             get paid
           </span>
-          <span className="ticker-label">venmo · zelle</span>
+          <span className="ticker-label text-fg-dim">venmo · zelle</span>
         </div>
 
         <div className="px-4 py-4 space-y-4">
@@ -101,7 +101,7 @@ export function PaymentDetailsModal({
                       'min-h-[44px] px-4 font-sans text-[14px] font-semibold border rounded-[8px]',
                       'transition-[background-color,border-color,color,scale] duration-200 active:scale-[0.96]',
                       active
-                        ? 'border-transparent bg-accent text-[#0c1018]'
+                        ? 'border-transparent bg-accent-fill text-on-accent'
                         : 'border-line-strong bg-fill-1 text-fg-dim hover:text-fg hover:border-accent/50'
                     )}
                   >

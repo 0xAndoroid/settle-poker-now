@@ -100,19 +100,19 @@ function Brandmark() {
         height="29"
         rx="9"
         fill="rgb(var(--surface-2))"
-        stroke="rgb(var(--hairline) / 0.16)"
+        stroke="var(--hairline)"
         strokeWidth="1"
       />
       <path
         d="M7 21.5 L12.5 14.5 L17 18 L25 10.5"
-        stroke="rgb(var(--blue))"
+        stroke="rgb(var(--blue-mark))"
         strokeWidth="2"
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="12.5" cy="14.5" r="1.9" fill="rgb(var(--green))" />
-      <circle cx="25" cy="10.5" r="1.9" fill="rgb(var(--red))" />
+      <circle cx="12.5" cy="14.5" r="1.9" fill="rgb(var(--green-mark))" />
+      <circle cx="25" cy="10.5" r="1.9" fill="rgb(var(--red-mark))" />
     </svg>
   );
 }

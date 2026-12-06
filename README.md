@@ -1,6 +1,6 @@
 # settle.andrew.ee
 
-> Minimum-payment settlement for PokerNow home games. Glass-on-indigo
+> Minimum-payment settlement for PokerNow home games. Andromeda Slate
 > aesthetic with shareable game links.
 
 Paste a [PokerNow](https://www.pokernow.club/) game URL → fetch the ledger →
@@ -51,8 +51,7 @@ finalized games retain their stored nets without inferring a balancing method.
 ## Stack
 
 - **Vite** + **React 19** + **TypeScript** (strict mode)
-- **Tailwind CSS** — deep indigo-black canvas with translucent
-  slate-glass surfaces and Sonokai Andromeda accents (dark scheme only)
+- **Tailwind CSS** — Andromeda Slate colour scheme (dark and light modes)
 - **Cloudflare Pages** for hosting + a Pages Function for the CSV proxy
 - **Vitest** — unit tests covering settlement, isolation chains + cycle
   detection, CSV parsing, URL parsing, money helpers, hash state

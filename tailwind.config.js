@@ -17,26 +17,37 @@ export default {
         mono: ['ui-monospace', 'SFMono-Regular', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
       },
       colors: {
-        // Flat night-indigo canvas + solid surface steps; see globals.css
-        // for the source triples. Fixed-alpha entries are hairline fills
-        // and intentionally do not compose with slash-opacity modifiers.
+        // Andromeda Slate palette (dark & light); see globals.css for the
+        // source triples and alpha line tokens. Fixed-alpha entries
+        // intentionally do not compose with slash-opacity modifiers.
         bg: 'rgb(var(--bg) / <alpha-value>)',
         surface: 'rgb(var(--surface) / <alpha-value>)',
         'surface-2': 'rgb(var(--surface-2) / <alpha-value>)',
+        'surface-3': 'rgb(var(--surface-3) / <alpha-value>)',
         'surface-soft': 'rgb(var(--surface-soft) / <alpha-value>)',
-        'fill-1': 'rgb(var(--hairline) / 0.04)',
-        'fill-2': 'rgb(var(--hairline) / 0.08)',
-        line: 'rgb(var(--hairline) / 0.07)',
-        'line-strong': 'rgb(var(--hairline) / 0.16)',
+        'seg-thumb': 'var(--seg-thumb)',
+        backdrop: 'var(--backdrop)',
+        'fill-1': 'rgb(var(--line-rgb) / 0.04)',
+        'fill-2': 'rgb(var(--line-rgb) / 0.08)',
+        edge: 'var(--edge)',
+        line: 'var(--row-line)',
+        'line-strong': 'var(--hairline)',
         fg: 'rgb(var(--fg) / <alpha-value>)',
         'fg-dim': 'rgb(var(--fg-dim) / <alpha-value>)',
         'fg-mute': 'rgb(var(--fg-mute) / <alpha-value>)',
+        faint: 'rgb(var(--faint) / <alpha-value>)',
+        primary: 'rgb(var(--primary) / <alpha-value>)',
+        'on-primary': 'rgb(var(--on-primary) / <alpha-value>)',
+        'accent-fill': 'rgb(var(--accent) / <alpha-value>)',
+        'on-accent': 'rgb(var(--on-accent) / <alpha-value>)',
         accent: 'rgb(var(--blue) / <alpha-value>)',
         gain: 'rgb(var(--green) / <alpha-value>)',
         loss: 'rgb(var(--red) / <alpha-value>)',
         warn: 'rgb(var(--yellow) / <alpha-value>)',
         live: 'rgb(var(--purple) / <alpha-value>)',
         forced: 'rgb(var(--orange) / <alpha-value>)',
+        'warn-mark': 'rgb(var(--yellow-mark) / <alpha-value>)',
+        'loss-mark': 'rgb(var(--red-mark) / <alpha-value>)',
       },
       letterSpacing: {
         ticker: '0.12em',

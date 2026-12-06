@@ -220,7 +220,7 @@ function UnitButton({ label, active, onClick }: UnitButtonProps) {
       className={cn(
         'min-h-[26px] px-3 font-sans text-[10px] uppercase tracking-ticker font-bold rounded-[5px]',
         'transition-colors duration-200',
-        active ? 'bg-[rgb(var(--hairline)/0.13)] text-fg' : 'text-fg-dim hover:text-fg'
+        active ? 'bg-seg-thumb text-fg' : 'text-fg-dim hover:text-fg'
       )}
     >
       {label}
