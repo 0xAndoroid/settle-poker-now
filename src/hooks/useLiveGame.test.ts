@@ -73,7 +73,7 @@ function outboxItem(clientEventId: string, amountCents: number): LiveOutboxItem 
     },
     createdAt: now,
     attempts: 1,
-    status: 'error', // failed POST awaiting retry — not yet marked synced
+    status: 'error',
     lastError: 'network',
   };
 }

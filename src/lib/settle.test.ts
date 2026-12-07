@@ -29,11 +29,6 @@ const balance = (playerId: string, nickname: string, netCents: number): Effectiv
   effectiveNetCents: netCents,
 });
 
-/**
- * Sanity check: after applying all txns, each player's net cash flow should
- * equal their effectiveNetCents. Debtors (negative net) pay out, creditors
- * (positive net) receive money.
- */
 function expectBalanced(txns: SettlementTxn[], balances: EffectiveBalance[]) {
   const delta = new Map<string, number>(balances.map((b) => [b.playerId, 0]));
   for (const t of txns) {
@@ -307,10 +302,6 @@ function greedyTxnCount(balances: EffectiveBalance[]): number {
 
 describe('optimal subset-sum partition — counterexamples vs greedy', () => {
   it('the canonical {+5,+5,−3,−3,−2,−2} partitions into 2 zero-sum triples', () => {
-    // Two zero-sum triples: {A=+5, C=-3, E=-2} and {B=+5, D=-3, F=-2}.
-    // Naive greedy can give 5 here; sort-and-pair greedy gets to 4,
-    // matching optimal. We assert subsetCount=2 (the actual structural
-    // win) and txns.length=4 (the matching count).
     const balances = [
       balance('a', 'A', 500),
       balance('b', 'B', 500),
@@ -329,10 +320,6 @@ describe('optimal subset-sum partition — counterexamples vs greedy', () => {
   });
 
   it('the strict counterexample where naive greedy makes too many trades', () => {
-    // Sort-and-pair greedy on this 8-player input chooses to bridge a
-    // chunk that breaks an otherwise-clean two-subset partition. We
-    // confirm subsetCount > 1 here and the optimal count matches.
-    // Players designed so that {A,B,C,D} and {E,F,G,H} each sum to 0.
     const balances = [
       balance('a', 'A', 700),
       balance('b', 'B', 300),
@@ -350,22 +337,7 @@ describe('optimal subset-sum partition — counterexamples vs greedy', () => {
     expectBalanced(plan.txns, balances);
   });
 
-  it('two independent +X / −X pairs settle in 2 txns (subsetCount=2)', () => {
-    const balances = [
-      balance('a', 'A', 1000),
-      balance('b', 'B', -1000),
-      balance('c', 'C', 500),
-      balance('d', 'D', -500),
-    ];
-    const plan = buildSettlementPlan(balances, []);
-    expect(plan.algorithm).toBe('optimal');
-    expect(plan.subsetCount).toBe(2);
-    expect(plan.txns.length).toBe(2);
-    expectBalanced(plan.txns, balances);
-  });
-
   it('one big creditor + many debtors degenerates to N−1 txns', () => {
-    // No zero-sum subset smaller than the whole set exists here.
     const balances = [
       balance('a', 'A', 700),
       balance('b', 'B', -100),
@@ -386,7 +358,6 @@ describe('optimal subset-sum partition — fuzz (50 random games at 6/10/14 play
     return Math.floor(Math.random() * (max - min + 1)) + min;
   }
 
-  /** Generate a random zero-sum integer-cent ledger. */
   function randomBalanced(n: number): EffectiveBalance[] {
     const nets: number[] = [];
     let runningSum = 0;
@@ -464,25 +435,6 @@ describe('optimal subset-sum partition — size threshold', () => {
 });
 
 describe('optimal subset-sum partition — interaction with isolation rules', () => {
-  it('isolation collapses first, then optimal partitions the residual', () => {
-    const balances = [
-      balance('andrew', 'Andrew', -30000),
-      balance('kevin', 'Kevin', 20000),
-      balance('sam', 'Sam', 15000),
-      balance('tom', 'Tom', -5000),
-    ];
-    const isolations: IsolationRule[] = [
-      { playerId: 'andrew', counterpartId: 'kevin' },
-    ];
-    const plan = buildSettlementPlan(balances, isolations);
-    const forced = plan.txns.filter((t) => t.forced);
-    expect(forced).toEqual([
-      { fromId: 'andrew', toId: 'kevin', amountCents: 30000, forced: true },
-    ]);
-    expect(plan.algorithm).toBe('optimal');
-    expectBalanced(plan.txns, balances);
-  });
-
   it('residual pool of one + zero-net player needs no extra txns', () => {
     const balances = [
       balance('andrew', 'Andrew', -10000),

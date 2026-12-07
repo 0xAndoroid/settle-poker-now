@@ -1,12 +1,3 @@
-/**
- * Validation tests for `createGameFinalized`.
- *
- * The success path requires a real D1; we exercise it via the worker's
- * smoke tests post-deploy. These unit tests cover only the validation
- * paths — they all throw before any D1 call runs, so we feed in a stub
- * `db` whose methods are never reached.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { PaymentPreference } from '../../src/lib/types';
 import {
