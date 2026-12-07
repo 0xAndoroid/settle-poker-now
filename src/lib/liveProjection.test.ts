@@ -4,6 +4,7 @@ import {
   deriveFinalLedgerRows,
   deriveLiveBankSummary,
   deriveLivePlayerSummaries,
+  derivePriorPaymentAdjustments,
   validateLiveFinalization,
 } from './liveProjection';
 import type { LiveGameSnapshot } from './types';
@@ -168,6 +169,28 @@ describe('liveProjection', () => {
       netCents: -10_000,
     });
     expect(validateLiveFinalization(snap).ok).toBe(true);
+  });
+
+  it('turns prior payments to the host into settlement adjustments', () => {
+    const snap = snapshot([
+      entry('e1', 'kevin', 'buy_in', 10_000),
+      entry('e2', 'kevin', 'cash_out', 0, { isFinal: true }),
+      entry('e3', 'host', 'buy_in', 10_000),
+      entry('e4', 'host', 'cash_out', 20_000, { isFinal: true }),
+      entry('e5', 'kevin', 'prior_payment', 10_000, {
+        toPlayerId: 'host',
+        paymentMethod: 'venmo',
+      }),
+    ]);
+
+    expect(derivePriorPaymentAdjustments(snap)).toEqual([
+      {
+        id: 'e5',
+        fromId: 'kevin',
+        toId: 'host',
+        amountCents: 10_000,
+      },
+    ]);
   });
 
   it('computes chip bank formulas for table and bank counts', () => {

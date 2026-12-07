@@ -337,6 +337,20 @@ describe('optimal subset-sum partition — counterexamples vs greedy', () => {
     expectBalanced(plan.txns, balances);
   });
 
+  it('two independent +X / −X pairs settle in 2 txns (subsetCount=2)', () => {
+    const balances = [
+      balance('a', 'A', 1000),
+      balance('b', 'B', -1000),
+      balance('c', 'C', 500),
+      balance('d', 'D', -500),
+    ];
+    const plan = buildSettlementPlan(balances, []);
+    expect(plan.algorithm).toBe('optimal');
+    expect(plan.subsetCount).toBe(2);
+    expect(plan.txns.length).toBe(2);
+    expectBalanced(plan.txns, balances);
+  });
+
   it('one big creditor + many debtors degenerates to N−1 txns', () => {
     const balances = [
       balance('a', 'A', 700),
