@@ -467,8 +467,6 @@ describe('mid-game finalize preview', () => {
       entry('e1', 'sam', 'buy_in', 50_000),
       entry('e2', 'host', 'buy_in', 50_000),
       entry('e3', 'kevin', 'buy_in', 50_000),
-      // Sam quits early: +$35 actual result. Host + Kevin still have all
-      // their chips in play — no final cashouts yet.
       entry('e4', 'sam', 'cash_out', 53_500, { isFinal: true }),
     ]);
 

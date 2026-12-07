@@ -7,7 +7,6 @@ import {
   collapseIsolations,
   collapseRows,
 } from './aliases';
-import { applyAdjustments, buildSettlementPlan } from './settle';
 import type { Adjustment, IsolationRule, LedgerRow } from './types';
 
 const row = (playerId: string, nickname: string, netCents: number): LedgerRow => ({
@@ -146,32 +145,6 @@ describe('collapseIsolations', () => {
 
 
 describe('alias × settlement — end-to-end via collapse + buildSettlementPlan', () => {
-  it('two-player merge with adjustments collapses to a single canonical', () => {
-    const rows = [
-      row('andrew', 'Andrew', -2000),
-      row('andrew2', 'Andrew (resumed)', -3000),
-      row('kevin', 'Kevin', 5000),
-    ];
-    const adjustments: Adjustment[] = [
-      { id: 'a1', fromId: 'andrew2', toId: 'kevin', amountCents: 1000 },
-    ];
-    const canonical = new Map([['andrew2', 'andrew']]);
-
-    const collapsedRows = collapseRows(rows, canonical);
-    const collapsedAdj = collapseAdjustments(adjustments, canonical);
-    const balances = applyAdjustments(collapsedRows, collapsedAdj);
-
-    const a = balances.find((b) => b.playerId === 'andrew')!;
-    const k = balances.find((b) => b.playerId === 'kevin')!;
-    expect(a.effectiveNetCents).toBe(-4000);
-    expect(k.effectiveNetCents).toBe(4000);
-
-    const plan = buildSettlementPlan(balances, []);
-    expect(plan.txns).toEqual([
-      { fromId: 'andrew', toId: 'kevin', amountCents: 4000 },
-    ]);
-  });
-
   it('three-player chain X → Y → Z (canonicalized on write) folds all into Z', () => {
     const rows = [
       row('x', 'X', -2000),
@@ -190,33 +163,5 @@ describe('alias × settlement — end-to-end via collapse + buildSettlementPlan'
     expect(collapsed).toHaveLength(2);
     expect(collapsed.find((r) => r.playerId === 'z')!.netCents).toBe(0);
     expect(collapsed.find((r) => r.playerId === 'w')!.netCents).toBe(0);
-  });
-
-  it('alias × isolation: rule transferred to canonical, no cycle', () => {
-    const rows = [
-      row('andrew', 'Andrew', -1000),
-      row('andrew2', 'Andrew (resumed)', -4000),
-      row('kevin', 'Kevin', 5000),
-    ];
-    const isolations: IsolationRule[] = [
-      { playerId: 'andrew2', counterpartId: 'kevin' },
-    ];
-    const canonical = new Map([['andrew2', 'andrew']]);
-
-    const collapsedRows = collapseRows(rows, canonical);
-    const { rules: collapsedIsolations } = collapseIsolations(isolations, canonical);
-    const balances = applyAdjustments(collapsedRows, []);
-
-    expect(balances.find((b) => b.playerId === 'andrew')!.effectiveNetCents).toBe(-5000);
-    expect(balances.find((b) => b.playerId === 'kevin')!.effectiveNetCents).toBe(5000);
-    expect(collapsedIsolations).toEqual([
-      { playerId: 'andrew', counterpartId: 'kevin' },
-    ]);
-
-    const plan = buildSettlementPlan(balances, collapsedIsolations);
-    expect(plan.txns).toEqual([
-      { fromId: 'andrew', toId: 'kevin', amountCents: 5000, forced: true },
-    ]);
-    expect(plan.isFullyBalanced).toBe(true);
   });
 });

@@ -53,12 +53,6 @@ export interface CreateFinalizedGameInput {
   note?: string | null;
 }
 
-/**
- * The new primary creation flow — used by the `[ FINALIZE › ]` button on
- * the ephemeral view. Bundles all the modifications the user assembled
- * pre-finalize so the server can snapshot the final settlement plan in
- * one D1 batch.
- */
 export async function createFinalizedGame(
   input: CreateFinalizedGameInput,
   signal?: AbortSignal
