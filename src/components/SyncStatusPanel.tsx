@@ -43,7 +43,9 @@ export function SyncStatusPanel({
               ? 'pill pill-gain'
               : syncState === 'error' || syncState === 'offline'
                 ? 'pill pill-loss'
-                : 'pill pill-live'
+                : syncState === 'unsynced'
+                  ? 'pill pill-warn'
+                  : 'pill pill-live'
           }
         >
           {syncState}

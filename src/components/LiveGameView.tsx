@@ -173,6 +173,7 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
   if (live.state.status === 'error' || !snapshot) {
     return (
       <CenteredStatusCard
+        failed
         label="not found"
         body={live.state.error ?? `No live game with id "${gameId}".`}
       />

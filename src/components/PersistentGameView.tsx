@@ -199,6 +199,7 @@ export function PersistentGameView({
   if (state.status === 'error' || !projection || !state.game) {
     return (
       <CenteredStatusCard
+        failed
         label="not found"
         body={state.error ?? `No persistent game with id "${gameId}".`}
       />

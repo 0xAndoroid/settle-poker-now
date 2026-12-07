@@ -70,8 +70,12 @@ export function RecentGamesPanel({ onOpenLedger }: RecentGamesPanelProps) {
 }
 
 function StatusBadge({ entry }: { entry: RecentGameEntry }) {
-  if (entry.missingAt) return <span className="pill pill-loss shrink-0">missing</span>;
-  return <span className={`pill ${statusClass(entry.status)} shrink-0`}>{entry.status}</span>;
+  const tone = entry.missingAt ? 'pill-loss' : statusClass(entry.status);
+  return (
+    <span className={`pill ${tone} shrink-0 group-hover:bg-transparent`}>
+      {entry.missingAt ? 'missing' : entry.status}
+    </span>
+  );
 }
 
 function statusClass(status: RecentGameStatus): string {
