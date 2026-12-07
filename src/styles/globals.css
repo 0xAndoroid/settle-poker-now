@@ -27,7 +27,7 @@
     --row-line: rgb(84 84 88 / 0.55);
 
     /* Telegram accents — inks (text/icons) and marks (dots/bars/fills):
-       green = money received · red = money paid · accent/blue = primary CTA / interactive / live
+       green = money received / live (running) · red = money paid · accent/blue = primary CTA / interactive
        orange = warning / forced rule */
     --accent: 62 136 247;
     --on-accent: 255 255 255;
@@ -495,9 +495,9 @@
     color: rgb(var(--blue));
   }
   .pill-live {
-    background: rgb(var(--blue-mark) / var(--pill-tint));
-    border-color: rgb(var(--blue-mark) / 0.32);
-    color: rgb(var(--blue));
+    background: rgb(var(--green-mark) / var(--pill-tint));
+    border-color: rgb(var(--green-mark) / 0.32);
+    color: rgb(var(--green));
   }
   .pill-warn {
     background: rgb(var(--orange-mark) / var(--pill-tint));
@@ -667,7 +667,7 @@
     width: 6px;
     height: 6px;
     border-radius: 999px;
-    background: rgb(var(--blue-mark));
+    background: rgb(var(--green-mark));
     animation: live 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
   @media (prefers-reduced-motion: reduce) {

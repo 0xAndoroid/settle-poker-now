@@ -188,7 +188,7 @@ export function LivePlayersPanel({
           <span className="text-fg-mute font-normal ml-2">· {snapshot.playerSummaries.length}</span>
         </span>
         {host && (
-          <span className="pill pill-live max-w-[190px] truncate sm:max-w-none">
+          <span className="pill max-w-[190px] truncate sm:max-w-none">
             host · {host.name}
           </span>
         )}
@@ -240,7 +240,7 @@ export function LivePlayersPanel({
                           {summary.name}
                         </h3>
                         {summary.isHost && (
-                          <span className="pill pill-live h-5 px-1.5 text-[9px] tracking-[0.1em]">
+                          <span className="pill h-5 px-1.5 text-[9px] tracking-[0.1em]">
                             host
                           </span>
                         )}
@@ -346,7 +346,7 @@ export function LivePlayersPanel({
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-[16px] font-semibold leading-tight">{summary.name}</h3>
-                        {summary.isHost && <span className="pill pill-live">host</span>}
+                        {summary.isHost && <span className="pill">host</span>}
                         <span className="pill">{summary.status}</span>
                       </div>
                       <div className="mt-2 grid grid-cols-3 gap-3 text-[12px]">

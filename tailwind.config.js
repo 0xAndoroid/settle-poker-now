@@ -44,7 +44,7 @@ export default {
         gain: 'rgb(var(--green) / <alpha-value>)',
         loss: 'rgb(var(--red) / <alpha-value>)',
         warn: 'rgb(var(--orange) / <alpha-value>)',
-        live: 'rgb(var(--blue) / <alpha-value>)',
+        live: 'rgb(var(--green) / <alpha-value>)',
         forced: 'rgb(var(--orange) / <alpha-value>)',
         'warn-mark': 'rgb(var(--orange-mark) / <alpha-value>)',
         'loss-mark': 'rgb(var(--red-mark) / <alpha-value>)',
