@@ -1,0 +1,25 @@
+# `wt merge --no-commit` runs this on the one commit about to land on main: every check the
+# pull-request workflow ran, then the push that lands it.
+[[pre-merge]]
+base = "git fetch -q origin main && test \"$(git rev-parse HEAD^)\" = \"$(git rev-parse origin/main)\""
+
+[[pre-merge]]
+install = "npm ci"
+
+[[pre-merge]]
+lint = "npm run lint"
+
+[[pre-merge]]
+build = "npm run build"
+
+[[pre-merge]]
+test = "npm run test"
+
+[[pre-merge]]
+chromium = "npx --no-install playwright install --only-shell chromium"
+
+[[pre-merge]]
+smoke = "npm run test:smoke"
+
+[[pre-merge]]
+push = "git push origin HEAD:main"
