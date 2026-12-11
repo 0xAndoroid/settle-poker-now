@@ -623,6 +623,12 @@ describe('roundLedgerRowsToDollars', () => {
     expect(roundLedgerRowsToDollars([])).toEqual([]);
   });
 
+  it('omits prior payments that round to zero but keeps the half-dollar boundary', () => {
+    expect(roundAdjustmentAmountsToDollars([{ amountCents: 49 }, { amountCents: 50 }])).toEqual([
+      { amountCents: 100 },
+    ]);
+  });
+
   it('rounds adjustment amounts symmetrically so payments stay whole-dollar', () => {
     const rows = [row('a', 'A', 10_000), row('b', 'B', -10_000)];
     const adjustments: Adjustment[] = [

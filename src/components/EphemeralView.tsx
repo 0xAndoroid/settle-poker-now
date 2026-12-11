@@ -14,7 +14,7 @@ import {
   roundAdjustmentAmountsToDollars,
   roundLedgerRowsToDollars,
 } from '@/lib/settle';
-import { LedgerParseError, parseLedgerCsv } from '@/lib/csv';
+import { parseLedgerCsv } from '@/lib/csv';
 import { readHashFromLocation, writeHashToLocation } from '@/lib/hashState';
 import { formatDollars } from '@/lib/money';
 import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, formatImbalanceConfirmation } from '@/lib/ledgerBalancing';
@@ -37,8 +37,6 @@ import type {
   LedgerBalancing,
   PaymentPreference,
   ParsedLedger,
-  PersistedAlias,
-  PersistedPlayer,
 } from '@/lib/types';
 
 interface EphemeralViewProps {
@@ -112,12 +110,7 @@ export function EphemeralView({
         effectiveHint ? { unit: effectiveHint } : {}
       );
     } catch (err) {
-      const message =
-        err instanceof LedgerParseError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'Unknown parse error';
+      const message = getErrorMessage(err, 'Unknown parse error');
       queueMicrotask(() => setParseError(message));
       return null;
     }
@@ -282,10 +275,7 @@ export function EphemeralView({
   }, [pushToast]);
 
   const handleAddAlias = useCallback(
-    async (input: { playerId: string; aliasToPlayerId: string }) => {
-      // Mirror the server-side validation so the URL hash never holds a
-      // self-loop or cycle. Canonicalize-on-write so the graph stays a
-      // one-hop forest (matches the server contract).
+    async (input: AliasRule) => {
       if (input.playerId === input.aliasToPlayerId) {
         pushToast('A player cannot be aliased to themselves.', 'error');
         return;
@@ -327,29 +317,6 @@ export function EphemeralView({
   const handleRemoveAlias = useCallback(async (playerId: string) => {
     setAliases((current) => current.filter((a) => a.playerId !== playerId));
   }, []);
-
-  /** AliasPanel expects PersistedPlayer + PersistedAlias shapes. */
-  const aliasPanelPlayers: PersistedPlayer[] = useMemo(
-    () =>
-      parsedLedger
-        ? parsedLedger.rows.map((r) => ({
-            playerId: r.playerId,
-            nickname: r.nickname,
-            netCents: r.netCents,
-          }))
-        : [],
-    [parsedLedger]
-  );
-  const aliasPanelRows: PersistedAlias[] = useMemo(
-    () =>
-      aliases.map((a) => ({
-        playerId: a.playerId,
-        aliasToPlayerId: a.aliasToPlayerId,
-        createdAt: 0,
-        createdBy: null,
-      })),
-    [aliases]
-  );
 
   const handleFinalize = useCallback(async () => {
     if (!parsedLedger || !ledgerState.gameId) {
@@ -408,8 +375,6 @@ export function EphemeralView({
     setFinalizing(true);
     try {
       const game = await createFinalizedGame({
-        // The worker accepts bare ids via extractGameId, but pass a full
-        // URL so the audit trail records something a human recognises.
         pokernowUrl:
           ledgerState.gameId === 'demo'
             ? 'demo'
@@ -520,8 +485,7 @@ export function EphemeralView({
           onUnitChange={setUnitOverride}
           highlightedPlayerId={highlightedPlayerId}
           onHighlight={setHighlightedPlayerId}
-          aliasPanelPlayers={aliasPanelPlayers}
-          aliasPanelRows={aliasPanelRows}
+          aliases={aliases}
           onAddAlias={handleAddAlias}
           onRemoveAlias={handleRemoveAlias}
           adjustments={adjustments}
@@ -547,8 +511,7 @@ export function EphemeralView({
           onUnitChange={setUnitOverride}
           highlightedPlayerId={highlightedPlayerId}
           onHighlight={setHighlightedPlayerId}
-          aliasPanelPlayers={aliasPanelPlayers}
-          aliasPanelRows={aliasPanelRows}
+          aliases={aliases}
           onAddAlias={handleAddAlias}
           onRemoveAlias={handleRemoveAlias}
           adjustments={adjustments}

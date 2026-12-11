@@ -13,7 +13,6 @@ import type {
   Adjustment,
   IsolationRule,
   LedgerRow,
-  PersistedAlias,
 } from './types';
 
 export interface AliasRule {
@@ -49,19 +48,12 @@ export function canonicalize(
  * Players not present in the map are their own canonical.
  */
 export function buildCanonicalMap(
-  aliases: ReadonlyArray<AliasRule | PersistedAlias>
+  aliases: ReadonlyArray<AliasRule>
 ): Map<string, string> {
   const direct = new Map<string, string>();
-  for (const a of aliases) {
-    const playerId = (a as AliasRule).playerId;
-    const target =
-      (a as AliasRule).aliasToPlayerId ?? (a as PersistedAlias).aliasToPlayerId;
-    if (playerId === target) continue;
-    direct.set(playerId, target);
+  for (const { playerId, aliasToPlayerId } of aliases) {
+    if (playerId !== aliasToPlayerId) direct.set(playerId, aliasToPlayerId);
   }
-  // Compress every entry to the terminal canonical (defensive — they
-  // *should* already be one hop after on-write canonicalization, but
-  // multi-hop traversal is cheap and keeps reads correct in legacy data).
   const compressed = new Map<string, string>();
   for (const [k] of direct) {
     const c = canonicalize(k, direct);
@@ -90,8 +82,6 @@ export function collapseRows(
       byCanonical.set(canonId, {
         ...row,
         playerId: canonId,
-        // Keep the canonical's own nickname when it exists; otherwise
-        // fall back to the alias source's. We refine below.
       });
     } else {
       existing.netCents += row.netCents;
@@ -143,9 +133,6 @@ export function collapseIsolations(
   rules: ReadonlyArray<IsolationRule>,
   canonical: ReadonlyMap<string, string>
 ): { rules: IsolationRule[]; dropped: string[] } {
-  // Track each candidate alongside the ORIGINAL playerId that authored
-  // it, so when a collision occurs we can put the loser's untranslated
-  // id into `dropped` (the UI surfaces those for warnings).
   interface Candidate {
     rule: IsolationRule;
     originalPlayerId: string;
@@ -170,9 +157,7 @@ export function collapseIsolations(
       });
       continue;
     }
-    if (existing.isOwn) {
-      dropped.push(r.playerId);
-    } else if (isOwn) {
+    if (isOwn && !existing.isOwn) {
       dropped.push(existing.originalPlayerId);
       out.set(playerId, {
         rule: { playerId, counterpartId },

@@ -78,7 +78,7 @@ function normalizeNote(raw: string | null | undefined): string | null {
 }
 
 
-const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz'; // base32, no 1/i/l/o/u to avoid confusion
+const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 
 /**
  * Cryptographically random 8-character base32 slug. Collision probability
@@ -416,6 +416,7 @@ export class CreateFinalizedValidationError extends Error {
 
 export interface InsertFinalizedGameSnapshotInput {
   id?: string;
+  roundToDollars?: boolean;
   sourceKind: SourceKind;
   sourceRef: string;
   sourceUnit: LedgerUnit;
@@ -476,12 +477,10 @@ export async function createGameFinalized(
     unitProvenance: input.unitProvenance,
     startedAt: input.startedAt,
     endedAt: input.endedAt,
-    rows: input.roundToDollars === true ? roundLedgerRowsToDollars(balanced.rows) : balanced.rows,
+    rows: balanced.rows,
     ledgerBalancing,
-    adjustments:
-      input.roundToDollars === true
-        ? roundAdjustmentAmountsToDollars(input.adjustments)
-        : input.adjustments,
+    adjustments: input.adjustments,
+    roundToDollars: input.roundToDollars,
     isolations: input.isolations,
     aliases: input.aliases,
     paymentPreferences: input.paymentPreferences,
@@ -494,7 +493,7 @@ export async function insertFinalizedGameSnapshot(
   db: D1Database,
   input: InsertFinalizedGameSnapshotInput
 ): Promise<DbGameSnapshot> {
-  const rows = input.rows.slice();
+  const rows = input.roundToDollars ? roundLedgerRowsToDollars(input.rows) : input.rows;
   const playerIds = new Set(rows.map((r) => r.playerId));
   for (const a of input.adjustments) {
     if (!playerIds.has(a.fromPlayerId) || !playerIds.has(a.toPlayerId)) {
@@ -507,12 +506,15 @@ export async function insertFinalizedGameSnapshot(
         'Adjustment from and to must differ.'
       );
     }
-    if (!Number.isFinite(a.amountCents) || a.amountCents <= 0) {
+    if (!Number.isInteger(a.amountCents) || a.amountCents <= 0) {
       throw new CreateFinalizedValidationError(
         'Adjustment amount must be a positive integer.'
       );
     }
   }
+  const adjustments = input.roundToDollars
+    ? roundAdjustmentAmountsToDollars(input.adjustments)
+    : input.adjustments;
   for (const r of input.isolations) {
     if (!playerIds.has(r.playerId) || !playerIds.has(r.counterpartId)) {
       throw new CreateFinalizedValidationError(
@@ -575,12 +577,10 @@ export async function insertFinalizedGameSnapshot(
     canonAliases.push({ playerId: src, aliasToPlayerId: target });
   }
 
-  // Compute the final plan in-memory using the same pipeline as
-  // `rederivePlan`. Mirrors `computePlan` in src/lib/settle.ts.
   const canonicalMap = buildCanonicalMap(canonAliases);
   const collapsedRows = collapseRows(rows, canonicalMap);
   const collapsedAdjustments = collapseAdjustments(
-    input.adjustments.map((a, i) => ({
+    adjustments.map((a, i) => ({
       id: `seed_${i}`,
       fromId: a.fromPlayerId,
       toId: a.toPlayerId,
@@ -588,13 +588,7 @@ export async function insertFinalizedGameSnapshot(
     })),
     canonicalMap
   );
-  const { rules: collapsedIsolations } = collapseIsolations(
-    input.isolations.map((r) => ({
-      playerId: r.playerId,
-      counterpartId: r.counterpartId,
-    })),
-    canonicalMap
-  );
+  const { rules: collapsedIsolations } = collapseIsolations(input.isolations, canonicalMap);
   const collapsedPaymentPreferences: PaymentPreference[] = [];
   const seenCollapsedPaymentPreferencePlayers = new Set<string>();
   for (const preference of paymentPreferences) {
@@ -658,7 +652,7 @@ export async function insertFinalizedGameSnapshot(
       );
     }
 
-    for (const a of input.adjustments) {
+    for (const a of adjustments) {
       stmts.push(
         db
           .prepare(
@@ -670,7 +664,7 @@ export async function insertFinalizedGameSnapshot(
             id,
             a.fromPlayerId,
             a.toPlayerId,
-            Math.trunc(a.amountCents),
+            a.amountCents,
             now,
             input.actorLabel
           )
@@ -735,7 +729,7 @@ export async function insertFinalizedGameSnapshot(
           sourceUnit: input.sourceUnit,
           unitProvenance: input.unitProvenance,
           playerCount: rows.length,
-          adjustmentCount: input.adjustments.length,
+          adjustmentCount: adjustments.length,
           isolationCount: seenIso.size,
           aliasCount: canonAliases.length,
           paymentPreferenceCount: paymentPreferences.length,
@@ -1056,8 +1050,6 @@ export async function addAlias(
       payload: {
         playerId: args.playerId,
         aliasToPlayerId: canonicalTarget,
-        // Keep the originally-requested target for audit transparency
-        // when canonicalization redirected it.
         requestedTarget: args.aliasToPlayerId,
       },
       createdAt: now,
@@ -1421,7 +1413,6 @@ async function replacePayments(
     const id = carryOver?.id ?? newId('p_');
     const completedAt = carryOver?.completedAt ?? null;
     const completedBy = carryOver?.completedBy ?? null;
-    const createdAt = carryOver ? now : now;
 
     stmts.push(
       db
@@ -1440,7 +1431,7 @@ async function replacePayments(
           position++,
           completedAt,
           completedBy,
-          createdAt
+          now
         )
     );
   }

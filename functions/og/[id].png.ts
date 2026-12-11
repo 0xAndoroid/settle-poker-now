@@ -21,9 +21,8 @@
  */
 
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
-// @ts-expect-error — wrangler/Pages bundles `.wasm` imports as
-// WebAssembly.Module objects at runtime; the type isn't shipped.
 import resvgWasm from '../../node_modules/@resvg/resvg-wasm/index_bg.wasm';
+import { formatDollars } from '../../src/lib/money';
 import { orderPaymentsBySenderTotal } from '../../src/lib/paymentOrdering';
 import { loadGame, type DbGameSnapshot, type DbPayment } from '../lib/db';
 import { CORS_HEADERS, errorResponse } from '../lib/responses';
@@ -45,7 +44,7 @@ let cachedFontBytes: Uint8Array | null = null;
 
 async function ensureResvgInitialized(): Promise<void> {
   if (resvgInitialized === null) {
-    resvgInitialized = initWasm(resvgWasm as WebAssembly.Module);
+    resvgInitialized = initWasm(resvgWasm);
   }
   await resvgInitialized;
 }
@@ -124,7 +123,6 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   return response;
 };
 
-
 function escapeXml(s: string): string {
   return s
     .replaceAll('&', '&amp;')
@@ -132,15 +130,6 @@ function escapeXml(s: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
-}
-
-function formatUSD(cents: number): string {
-  const sign = cents < 0 ? '-' : '';
-  const abs = Math.abs(cents) / 100;
-  return `${sign}$${abs.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
 }
 
 function truncate(s: string, max: number): string {
@@ -155,6 +144,7 @@ interface ColumnLayout {
   dy: number;
   fontSize: number;
   nameChars: number;
+  charW: number;
 }
 
 interface PaymentRowParams {
@@ -173,8 +163,7 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
   const arrowColor = completed ? '#3a3a3c' : '#8d8e93';
   const amountColor = completed ? '#8d8e93' : '#ffffff';
 
-  // Monospace char width is roughly fontSize * 0.6 for JetBrains Mono.
-  const charW = layout.fontSize * 0.6;
+  const { charW } = layout;
   const nameWidth = layout.nameChars * charW;
 
   const fromX = layout.x;
@@ -182,8 +171,8 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
   const toX = arrowX + charW * 2.0;
   const amountX = layout.x + layout.width;
 
-  const truncatedFrom = truncate(escapeXml(fromName), layout.nameChars);
-  const truncatedTo = truncate(escapeXml(toName), layout.nameChars);
+  const truncatedFrom = escapeXml(truncate(fromName, layout.nameChars));
+  const truncatedTo = escapeXml(truncate(toName, layout.nameChars));
 
   const lines = [
     `<text x="${fromX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${fromColor}">${truncatedFrom}</text>`,
@@ -243,82 +232,39 @@ function renderPaymentRows(
   const N = payments.length;
   if (N === 0) return '';
 
-  const oneRow = (
-    layout: ColumnLayout,
-    indexInColumn: number,
-    p: DbPayment
-  ): string =>
-    renderRow({
-      layout,
-      index: indexInColumn,
-      fromName: nameById.get(p.fromPlayerId) ?? p.fromPlayerId,
-      toName: nameById.get(p.toPlayerId) ?? p.toPlayerId,
-      amount: formatUSD(p.amountCents),
-      completed: p.completedAt !== null,
-    });
-
-  if (N <= SINGLE_COLUMN_LIMIT) {
-    const fontSize = N <= 5 ? 44 : 36;
-    const dy = N <= 5 ? 76 : 64;
-    const nameChars = 11;
-    const colWidth = 760;
-    const x = (W - colWidth) / 2;
-    const totalH = N * dy;
-    // Top padding leaves room for both top/bottom margins; baseline of
-    // first row is one font-size below y0 reference so we add fontSize.
-    const y0 = (H - totalH) / 2 + fontSize;
-    const layout: ColumnLayout = { x, width: colWidth, y0, dy, fontSize, nameChars };
-    return payments.map((p, i) => oneRow(layout, i, p)).join('');
-  }
-
-  const leftCount = Math.ceil(N / 2);
-  const fontSize = 28;
-  const dy = 50;
-  const nameChars = 8;
-  const colWidth = 510;
+  const single = N <= SINGLE_COLUMN_LIMIT;
+  const rows = single ? N : Math.ceil(N / 2);
+  const fontSize = N <= 5 ? 44 : single ? 36 : 28;
+  const dy = N <= 5 ? 76 : single ? 64 : 50;
+  const width = single ? 960 : 510;
   const gutter = 50;
-  const totalRowsPerCol = leftCount;
-  const totalH = totalRowsPerCol * dy;
-  const y0 = (H - totalH) / 2 + fontSize;
-  const xLeft = (W - (colWidth * 2 + gutter)) / 2;
-  const xRight = xLeft + colWidth + gutter;
+  const x = (W - (single ? width : width * 2 + gutter)) / 2;
+  const y0 = (H - rows * dy) / 2 + fontSize;
 
-  const left: ColumnLayout = {
-    x: xLeft,
-    width: colWidth,
-    y0,
-    dy,
-    fontSize,
-    nameChars,
-  };
-  const right: ColumnLayout = {
-    x: xRight,
-    width: colWidth,
-    y0,
-    dy,
-    fontSize,
-    nameChars,
-  };
+  // Monospace char width is roughly fontSize * 0.6 for JetBrains Mono.
+  const charW = fontSize * 0.6;
+  const amounts = payments.map((p) => formatDollars(p.amountCents));
+  const amountChars = Math.max(...amounts.map((amount) => amount.length));
+  const arrowAndGapChars = 1.5 + 2 + 1;
+  const available = Math.floor((width / charW - amountChars - arrowAndGapChars) / 2);
+  const nameChars = Math.max(1, Math.min(single ? 11 : 8, available));
+  const left = { x, width, y0, dy, fontSize, nameChars, charW };
+  const right = { ...left, x: x + width + gutter };
 
-  const leftRows = payments
-    .slice(0, leftCount)
-    .map((p, i) => oneRow(left, i, p))
+  return payments
+    .map((p, i) =>
+      renderRow({
+        layout: i < rows ? left : right,
+        index: i % rows,
+        fromName: nameById.get(p.fromPlayerId) ?? p.fromPlayerId,
+        toName: nameById.get(p.toPlayerId) ?? p.toPlayerId,
+        amount: amounts[i]!,
+        completed: p.completedAt !== null,
+      })
+    )
     .join('');
-  const rightRows = payments
-    .slice(leftCount)
-    .map((p, i) => oneRow(right, i, p))
-    .join('');
-  return leftRows + rightRows;
 }
 
-/**
- * Debug-only: replace `snap.payments` (and minimally `snap.players`)
- * with N synthetic rows so we can verify the two-column layout against
- * the real worker, even before any organic 15-payment game exists. The
- * synthetic players are named `Plyr01`..`PlyrNN` to give the layout a
- * realistic length distribution. The first half are creditors, the
- * second half are debtors, and amounts step linearly.
- */
 function withSyntheticPayments(snap: DbGameSnapshot, n: number): DbGameSnapshot {
   const cap = Math.min(n, MAX_DISPLAYED_PAYMENTS);
   const payments: DbPayment[] = [];

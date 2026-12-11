@@ -15,8 +15,6 @@ import type {
   LedgerUnit,
   ParsedLedger,
   PaymentPreference,
-  PersistedAlias,
-  PersistedPlayer,
   SettlementPlan,
 } from '@/lib/types';
 
@@ -28,8 +26,7 @@ interface EphemeralPanelsProps {
   onUnitChange: (unit: LedgerUnit | null) => void;
   highlightedPlayerId: string | null;
   onHighlight: (playerId: string | null) => void;
-  aliasPanelPlayers: PersistedPlayer[];
-  aliasPanelRows: PersistedAlias[];
+  aliases: AliasRule[];
   onAddAlias: (input: AliasRule) => Promise<void>;
   onRemoveAlias: (playerId: string) => Promise<void>;
   adjustments: Adjustment[];
@@ -118,8 +115,8 @@ function EphemeralLedgerPanel({
 
 function EphemeralConfigPanels({
   balances,
-  aliasPanelPlayers,
-  aliasPanelRows,
+  parsedLedger,
+  aliases,
   onAddAlias,
   onRemoveAlias,
   adjustments,
@@ -134,8 +131,8 @@ function EphemeralConfigPanels({
   return (
     <>
       <AliasPanel
-        players={aliasPanelPlayers}
-        aliases={aliasPanelRows}
+        players={parsedLedger.rows}
+        aliases={aliases}
         onAddAlias={onAddAlias}
         onRemoveAlias={onRemoveAlias}
       />

@@ -1,5 +1,5 @@
 
-import { LiveNotFoundError, setHostPlayer, updateLivePlayer } from '../../../../lib/live-db';
+import { LiveNotFoundError, updateLivePlayer } from '../../../../lib/live-db';
 import type { LivePlayerStatus } from '../../../../../src/lib/types';
 import {
   OPTIONS_NO_CONTENT,
@@ -35,24 +35,15 @@ export const onRequestPatch: PagesFunction<Env> = async (ctx) => {
   if (!clientEventId) return errorResponse(400, 'clientEventId is required.');
 
   try {
-    const actorLabel = readActorLabel(ctx.request);
-    const snapshot =
-      body.isHost === true && body.name === undefined && body.status === undefined
-        ? await setHostPlayer(ctx.env.DB, {
-            gameId,
-            playerId,
-            clientEventId,
-            actorLabel,
-          })
-        : await updateLivePlayer(ctx.env.DB, {
-            gameId,
-            playerId,
-            clientEventId,
-            actorLabel,
-            name: body.name,
-            status: body.status,
-            isHost: body.isHost,
-          });
+    const snapshot = await updateLivePlayer(ctx.env.DB, {
+      gameId,
+      playerId,
+      clientEventId,
+      actorLabel: readActorLabel(ctx.request),
+      name: body.name,
+      status: body.status,
+      isHost: body.isHost,
+    });
     return jsonResponse({ game: snapshot });
   } catch (err) {
     if (err instanceof LiveNotFoundError) return errorResponse(404, err.message);

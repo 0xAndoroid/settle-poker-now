@@ -1,5 +1,23 @@
 import type { LiveGameSnapshot, LivePlayer, LivePlayerSummary } from './types';
 
+function normalizePlayerName(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
+}
+
+export function hasLivePlayerNameConflict(
+  snapshot: LiveGameSnapshot,
+  name: string,
+  excludePlayerId?: string
+): boolean {
+  const normalized = normalizePlayerName(name);
+  return snapshot.players.some(
+    (player) =>
+      player.status !== 'removed' &&
+      player.playerId !== excludePlayerId &&
+      normalizePlayerName(player.name) === normalized
+  );
+}
+
 export function activeLivePlayers(snapshot: LiveGameSnapshot): LivePlayer[] {
   return snapshot.players
     .filter((player) => player.status !== 'removed')

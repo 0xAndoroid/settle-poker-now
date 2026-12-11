@@ -11,7 +11,6 @@ import {
 } from '@/lib/paymentLinks';
 import type { PersistedPaymentMethod } from '@/lib/types';
 
-// UA doesn't change during a session, so resolve it once at module load.
 const VENMO_PLATFORM = detectMobilePlatform();
 
 interface SettlementRowProps {

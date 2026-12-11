@@ -4,7 +4,7 @@ import { LiveEntrySheet, type LiveEntryMode } from './LiveEntrySheet';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { cn } from '@/lib/cn';
 import { errorMessage } from '@/lib/errors';
-import { sendLossToHostOffer, type SendLossToHostOffer } from '@/lib/livePlayers';
+import { hasLivePlayerNameConflict, sendLossToHostOffer, type SendLossToHostOffer } from '@/lib/livePlayers';
 import { formatDollars, formatNet } from '@/lib/money';
 import type { LiveEntry, LiveGameSnapshot, LivePlayerStatus, LivePlayerSummary } from '@/lib/types';
 
@@ -49,7 +49,7 @@ export function LivePlayersPanel({
   const [sendingLossPlayerId, setSendingLossPlayerId] = useState<string | null>(null);
 
   const host = snapshot.players.find((player) => player.playerId === snapshot.game.hostPlayerId);
-  const duplicateName = name.trim().length > 0 && hasExistingPlayerName(snapshot, name);
+  const duplicateName = name.trim().length > 0 && hasLivePlayerNameConflict(snapshot, name);
   const addPlayerError = duplicateName ? 'player already exists' : nameError;
   const recentAmounts = useMemo(() => {
     return snapshot.entries
@@ -87,7 +87,7 @@ export function LivePlayersPanel({
       setRenameError('name is required');
       return;
     }
-    if (hasExistingPlayerName(snapshot, trimmed, playerId)) {
+    if (hasLivePlayerNameConflict(snapshot, trimmed, playerId)) {
       setRenameError('player already exists');
       return;
     }
@@ -427,6 +427,7 @@ export function LivePlayersPanel({
 
                 {sheet?.playerId === summary.playerId && (
                   <LiveEntrySheet
+                    key={sheet.mode}
                     mode={sheet.mode}
                     player={summary}
                     recentAmounts={recentAmounts}
@@ -564,26 +565,6 @@ function findLastEntry(entries: ReadonlyArray<LiveEntry>, playerId: string): Liv
   return (
     entries
       .filter((entry) => entry.playerId === playerId && entry.voidedAt === null)
-      .slice()
       .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
   );
-}
-
-function hasExistingPlayerName(
-  snapshot: LiveGameSnapshot,
-  rawName: string,
-  excludePlayerId?: string
-): boolean {
-  const normalized = normalizeName(rawName);
-  if (!normalized) return false;
-  return snapshot.players.some(
-    (player) =>
-      player.status !== 'removed' &&
-      player.playerId !== excludePlayerId &&
-      normalizeName(player.name) === normalized
-  );
-}
-
-function normalizeName(value: string): string {
-  return value.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
 }

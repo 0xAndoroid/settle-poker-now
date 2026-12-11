@@ -100,8 +100,6 @@ export function SettlementPanel({
       }, 0)
     : totalMoved;
 
-  // One-line "what do I owe" readout for the identified player. Counts
-  // only OUTSTANDING payments so it ticks down as boxes get checked.
   let identitySummary: string | null = null;
   if (persistent && currentPlayerId && identityNickname) {
     let payCents = 0;

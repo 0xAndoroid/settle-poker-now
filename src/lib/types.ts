@@ -7,13 +7,11 @@
  */
 
 export interface LedgerRow {
-  /** Stable PokerNow player identity. */
   playerId: string;
   /** Display name (most-recent nickname seen for this player_id). */
   nickname: string;
   /** Net for the session, in integer cents. Positive = won, negative = lost. */
   netCents: number;
-  /** Total buy-in in cents (informational, not used by settlement algo). */
   buyInCents: number;
   /** Total buy-out + remaining stack in cents. */
   buyOutCents: number;
@@ -38,7 +36,6 @@ export interface ParsedLedger {
   startedAt: Date | null;
   /** Latest session_end_at across all rows. */
   endedAt: Date | null;
-  /** The unit the ledger CSV reported `net`/`buy_in` in. */
   unit: LedgerUnit;
   /** True when `unit` was inferred from a heuristic, false when supplied authoritatively. */
   unitWasInferred: boolean;
@@ -86,14 +83,6 @@ export interface SettlementTxn {
   forced?: boolean;
 }
 
-/**
- * Which algorithm produced the residual settlement.
- *   - `optimal`  → bitmask-DP subset-sum partition; provably min-txns.
- *   - `greedy`   → max-creditor↔max-debtor heuristic; ≤ N−1 txns.
- *   - `greedy-fallback` → optimal would have been used but the pool
- *     exceeded the size threshold; we fell back to greedy. Surfaced
- *     in the UI ("settled with a greedy fallback for tables > 15").
- */
 export type SettlementAlgorithm = 'optimal' | 'greedy' | 'greedy-fallback';
 
 export interface SettlementPlan {
@@ -109,7 +98,6 @@ export interface SettlementPlan {
   algorithm: SettlementAlgorithm;
   /** Number of zero-sum subsets the residual pool partitioned into (optimal only — `1` for greedy/greedy-fallback). */
   subsetCount: number;
-  /** Preference split metadata for the residual non-isolated pool. */
   paymentPreferenceStatus: {
     applied: boolean;
     reason: 'none' | 'applied' | 'unbalanced';
@@ -124,8 +112,6 @@ export interface EffectiveBalance {
   originalNetCents: number;
   effectiveNetCents: number;
 }
-
-/* ──────── Persistent game — wire types shared with the worker ──────── */
 
 export type UnitProvenance = 'header' | 'heuristic' | 'user';
 
@@ -188,7 +174,6 @@ export interface PersistedIsolation {
 export interface PersistedAlias {
   /** The duplicate player_id (disappears from the active roster). */
   playerId: string;
-  /** Canonical target — never points at another aliased player (chain-compressed on write). */
   aliasToPlayerId: string;
   createdAt: number;
   createdBy: string | null;
@@ -245,8 +230,6 @@ export interface PersistedGameSnapshot {
   paymentMethods: PersistedPaymentMethod[];
   audit: PersistedAuditEntry[];
 }
-
-/* ──────── Live game — wire types shared with the worker ──────── */
 
 export type LiveGameStatus = 'active' | 'finalizing' | 'finalized' | 'abandoned';
 export type LivePlayerStatus = 'active' | 'cashed_out' | 'busted' | 'removed';

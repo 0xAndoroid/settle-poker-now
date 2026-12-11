@@ -2,7 +2,6 @@ import { cn } from '@/lib/cn';
 
 interface AmountProps {
   cents: number;
-  /** Show explicit + sign for positive values. Default false. */
   signed?: boolean;
   className?: string;
 }

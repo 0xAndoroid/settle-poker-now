@@ -5,7 +5,6 @@ import { extractGameId } from '@/lib/pokernow';
 interface EmptyStateProps {
   onAnalyze: (gameId: string) => void;
   onStartLiveGame: () => void;
-  loading?: boolean;
   startingLive?: boolean;
 }
 
@@ -15,7 +14,6 @@ const VERSION_LABEL = `v${__APP_VERSION__.split('.').slice(0, 2).join('.')}`;
 export function EmptyState({
   onAnalyze,
   onStartLiveGame,
-  loading = false,
   startingLive = false,
 }: EmptyStateProps) {
   const [value, setValue] = useState('');
@@ -35,11 +33,9 @@ export function EmptyState({
     setError(null);
     setSubmitting(true);
     onAnalyze(gameId);
-    // Parent owns the state transition; the local flag is only for the
-    // submit-button pressed-state spinner.
   };
 
-  const isLoading = loading || submitting || startingLive;
+  const isLoading = submitting || startingLive;
 
   return (
     <div className="mx-auto max-w-3xl px-4 sm:px-6 py-12 sm:py-20 stagger">

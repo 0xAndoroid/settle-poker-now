@@ -19,7 +19,6 @@ export function extractGameId(input: string): string | null {
     return trimmed;
   }
 
-  // Need a parseable URL; users frequently omit the protocol.
   let url: URL;
   try {
     url = new URL(trimmed);

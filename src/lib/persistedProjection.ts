@@ -1,11 +1,3 @@
-/**
- * Pure helpers for projecting persisted game data into the same view models
- * the in-memory components use.
- *
- * Extracted out of `PersistentGameView` so the logic is testable without a
- * DOM. Mirrors what `functions/lib/db.ts` does on the server side.
- */
-
 import { OPTIMAL_PARTITION_LIMIT } from './settle';
 import { buildCanonicalMap, canonicalOf } from './aliases';
 import type {
@@ -70,10 +62,6 @@ export function findIsolationCycles(rules: ReadonlyArray<IsolationRule>): string
   return Array.from(cycles).sort();
 }
 
-export function paymentKey(t: { fromId: string; toId: string; amountCents: number }): string {
-  return `${t.fromId}|${t.toId}|${t.amountCents}`;
-}
-
 export function projectPersistedSnapshot(snap: PersistedGameSnapshot): PersistedSnapshotProjection {
   const originalRows: LedgerRow[] = snap.players.map((p) => ({
     playerId: p.playerId,
@@ -90,12 +78,11 @@ export function projectPersistedSnapshot(snap: PersistedGameSnapshot): Persisted
   }));
 
   const canonical = buildCanonicalMap(snap.aliases);
-  const playersById = new Map(snap.players.map((p) => [p.playerId, p]));
   const balances: EffectiveBalance[] = snap.players
     .filter((p) => canonicalOf(p.playerId, canonical) === p.playerId)
     .map((p) => ({
       playerId: p.playerId,
-      nickname: playersById.get(canonicalOf(p.playerId, canonical))?.nickname ?? p.nickname,
+      nickname: p.nickname,
       originalNetCents: originalNetCents(p),
       effectiveNetCents: p.netCents,
     }));
@@ -144,17 +131,8 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
     forced: p.forced,
   }));
 
-  const cyclePlayerIds = findIsolationCycles(
-    snap.isolations.map((r) => ({
-      playerId: r.playerId,
-      counterpartId: r.counterpartId,
-    }))
-  );
+  const cyclePlayerIds = findIsolationCycles(snap.isolations);
 
-  // Estimate which algorithm the server used, based on the number of
-  // distinct non-zero-net players. Mirrors the threshold in
-  // `buildSettlementPlan`. Purely informational — used to label the UI
-  // ("3 payments — minimum" vs "5 payments — greedy fallback").
   const nonZeroPlayers = snap.players.filter((p) => p.netCents !== 0).length;
   const algorithm: SettlementAlgorithm =
     nonZeroPlayers > OPTIMAL_PARTITION_LIMIT ? 'greedy-fallback' : 'optimal';
@@ -169,9 +147,7 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
       counterpartId: r.counterpartId,
     })),
     algorithm,
-    // We don't have the partition info from the server's persisted plan.
-    // Default to a value that won't mislead a UI consumer.
-    subsetCount: algorithm === 'optimal' ? 1 : 1,
+    subsetCount: 1,
     paymentPreferenceStatus: {
       applied: false,
       reason: 'none',

@@ -1,13 +1,3 @@
-/**
- * Tiny URL-router. Three top-level routes:
- *   - `{kind:'home'}`  — landing + ephemeral hash-state mode (path = '/')
- *   - `{kind:'game', id}` — persistent game view (path = '/g/:id')
- *   - `{kind:'live', id}` — in-progress live game workflow (path = '/live/:id')
- *
- * Anything else falls back to `home`. We intentionally avoid pulling in
- * react-router for two routes.
- */
-
 import { flushSync } from 'react-dom';
 
 export type Route =
@@ -34,11 +24,10 @@ export function liveGamePath(id: string): string {
   return `/live/${id}`;
 }
 
-export function navigate(path: string, options: { replace?: boolean } = {}): void {
+export function navigate(path: string): void {
   if (typeof window === 'undefined') return;
   const apply = () => {
-    const fn = options.replace ? 'replaceState' : 'pushState';
-    window.history[fn](null, '', path);
+    window.history.pushState(null, '', path);
     // Synthesize a popstate so the app can re-read the path. flushSync so
     // the new view is committed to the DOM inside the view-transition
     // callback — otherwise the morph captures a stale frame.

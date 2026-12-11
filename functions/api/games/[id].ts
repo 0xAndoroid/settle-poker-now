@@ -27,7 +27,6 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     { game: snapshot },
     {
       headers: {
-        // Browser cache the snapshot briefly; the OG crawler benefits.
         'Cache-Control': 'public, max-age=10, must-revalidate',
         'X-Game-Updated-At': String(snapshot.game.updatedAt),
       },

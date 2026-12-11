@@ -155,7 +155,7 @@ export function PersistentGameView({
   const openPaymentDetails = useCallback(() => setPaymentDetailsOpen(true), []);
 
   const handleSavePaymentDetails = useCallback(
-    (result: PaymentDetailsResult) => {
+    async (result: PaymentDetailsResult) => {
       setPaymentDetailsOpen(false);
       setIdentity(result.player);
       const existing = paymentMethodsByPlayerId.get(result.player.playerId);
@@ -163,13 +163,15 @@ export function PersistentGameView({
         (existing?.venmoUsername ?? null) !== result.venmoUsername ||
         (existing?.zelleHandle ?? null) !== result.zelleHandle;
       if (changed) {
-        void savePaymentMethods({
+        const saved = await savePaymentMethods({
           playerId: result.player.playerId,
           venmoUsername: result.venmoUsername,
           zelleHandle: result.zelleHandle,
           actorLabel: result.player.nickname,
         });
-        pushToast(`you are ${result.player.nickname} — payment handles saved`, 'success');
+        if (saved) {
+          pushToast(`payment handles saved for ${result.player.nickname}`, 'success');
+        }
       } else {
         pushToast(`you are ${result.player.nickname}`, 'info');
       }

@@ -20,37 +20,12 @@ function activeEntries(entries: ReadonlyArray<LiveEntry>): LiveEntry[] {
   return entries.filter((entry) => entry.voidedAt === null);
 }
 
-function snapshotParts(
-  input: LiveGameSnapshot | ReadonlyArray<LivePlayer>,
-  entriesArg?: ReadonlyArray<LiveEntry>,
-  checkpointsArg?: ReadonlyArray<LiveChipCheckpoint>
-): {
-  game: LiveGame | null;
-  players: ReadonlyArray<LivePlayer>;
-  entries: ReadonlyArray<LiveEntry>;
-  checkpoints: ReadonlyArray<LiveChipCheckpoint>;
-} {
-  if ('game' in input) {
-    return {
-      game: input.game,
-      players: input.players,
-      entries: input.entries,
-      checkpoints: input.chipCheckpoints,
-    };
-  }
-  return {
-    game: null,
-    players: input,
-    entries: entriesArg ?? [],
-    checkpoints: checkpointsArg ?? [],
-  };
-}
-
 export function deriveLivePlayerSummaries(
   input: LiveGameSnapshot | ReadonlyArray<LivePlayer>,
   entriesArg?: ReadonlyArray<LiveEntry>
 ): LivePlayerSummary[] {
-  const { players, entries } = snapshotParts(input, entriesArg);
+  const players = 'game' in input ? input.players : input;
+  const entries = 'game' in input ? input.entries : (entriesArg ?? []);
   const rows = activeEntries(entries);
 
   const summaryByPlayer = new Map<string, LivePlayerSummary>();
@@ -153,11 +128,9 @@ export function deriveLiveBankSummary(
 
   const latestTable = checkpoints
     .filter((c) => c.checkpointType === 'verify_table_count')
-    .slice()
     .sort((a, b) => b.createdAt - a.createdAt)[0];
   const latestBank = checkpoints
     .filter((c) => c.checkpointType === 'verify_bank_count')
-    .slice()
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 
   return {
@@ -181,7 +154,6 @@ export function deriveLiveBankSummary(
 
 export function deriveFinalLedgerRows(snapshot: LiveGameSnapshot): LedgerRow[] {
   const summaries = deriveLivePlayerSummaries(snapshot);
-  const playersById = new Map(snapshot.players.map((p) => [p.playerId, p]));
   const adjustmentIds = new Set<string>();
   for (const entry of activeEntries(snapshot.entries)) {
     if (entry.entryType !== 'prior_payment') continue;
@@ -195,16 +167,13 @@ export function deriveFinalLedgerRows(snapshot: LiveGameSnapshot): LedgerRow[] {
       if (adjustmentIds.has(summary.playerId)) return true;
       return snapshot.game.hostPlayerId === summary.playerId;
     })
-    .map((summary) => {
-      const player = playersById.get(summary.playerId);
-      return {
-        playerId: summary.playerId,
-        nickname: player?.name ?? summary.name,
-        buyInCents: summary.buyInCents,
-        buyOutCents: summary.cashOutCents,
-        netCents: summary.netCents,
-      };
-    });
+    .map((summary) => ({
+      playerId: summary.playerId,
+      nickname: summary.name,
+      buyInCents: summary.buyInCents,
+      buyOutCents: summary.cashOutCents,
+      netCents: summary.netCents,
+    }));
 }
 
 export function derivePriorPaymentAdjustments(snapshot: LiveGameSnapshot): Adjustment[] {
@@ -341,7 +310,7 @@ export function validateLiveFinalization(
     !bankIsBalanced
   );
 
-  const missingAdjustmentTargets = adjustments.filter(
+  const missingAdjustmentTargets = rawAdjustments.filter(
     (adj) =>
       !playerIds.has(adj.fromId) ||
       !playerIds.has(adj.toId) ||

@@ -3,6 +3,7 @@ import {
   deriveLivePlayerSummaries,
   validateLiveFinalization,
 } from '../../src/lib/liveProjection';
+import { hasLivePlayerNameConflict } from '../../src/lib/livePlayers';
 import { applyAdjustments, buildSettlementPlan } from '../../src/lib/settle';
 import { parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
 import type {
@@ -81,24 +82,6 @@ function cleanName(raw: string): string {
   const trimmed = raw.trim().slice(0, PLAYER_NAME_MAX);
   if (!trimmed) throw new LiveValidationError('Player name is required.');
   return trimmed;
-}
-
-function normalizePlayerName(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
-}
-
-export function hasLivePlayerNameConflict(
-  snapshot: LiveGameSnapshot,
-  name: string,
-  excludePlayerId?: string
-): boolean {
-  const normalized = normalizePlayerName(name);
-  return snapshot.players.some(
-    (player) =>
-      player.status !== 'removed' &&
-      player.playerId !== excludePlayerId &&
-      normalizePlayerName(player.name) === normalized
-  );
 }
 
 function assertUniqueLivePlayerName(
@@ -214,25 +197,10 @@ function projectSnapshot(parts: {
   chipCheckpoints: LiveChipCheckpoint[];
   audit: LiveAuditEntry[];
 }): LiveGameSnapshot {
-  const partial = {
-    ...parts,
-    playerSummaries: [],
-    bankSummary: {
-      totalChipBankCents: null,
-      chipsInPlayCents: 0,
-      expectedBankOnHandCents: null,
-      latestTableCountCents: null,
-      latestTableExpectedCents: null,
-      latestTableDeltaCents: null,
-      latestBankCountCents: null,
-      latestBankExpectedCents: null,
-      latestBankDeltaCents: null,
-    },
-  } as LiveGameSnapshot;
   return {
     ...parts,
-    playerSummaries: deriveLivePlayerSummaries(partial),
-    bankSummary: deriveLiveBankSummary(partial),
+    playerSummaries: deriveLivePlayerSummaries(parts.players, parts.entries),
+    bankSummary: deriveLiveBankSummary(parts.game, parts.entries, parts.chipCheckpoints),
   };
 }
 
@@ -278,9 +246,6 @@ export async function deleteLiveGame(db: D1Database, id: string): Promise<void> 
     .first<Record<string, unknown>>();
   if (!row) throw new LiveNotFoundError(`No live game with id "${id}".`);
   const game = rowToLiveGame(row);
-  if (game.status === 'finalized' || game.status === 'finalizing') {
-    throw new LockedError(`Live game is ${game.status}.`);
-  }
   if (game.status !== 'active' && game.status !== 'abandoned') {
     throw new LockedError(`Live game is ${game.status}.`);
   }
@@ -394,9 +359,6 @@ async function ensureActiveLiveGame(db: D1Database, gameId: string): Promise<Liv
     .first<Record<string, unknown>>();
   if (!row) throw new LiveNotFoundError(`No live game with id "${gameId}".`);
   const game = rowToLiveGame(row);
-  if (game.status === 'finalized' || game.status === 'finalizing') {
-    throw new LockedError(`Live game is ${game.status}.`);
-  }
   if (game.status !== 'active') {
     throw new LockedError(`Live game is ${game.status}.`);
   }
@@ -405,9 +367,7 @@ async function ensureActiveLiveGame(db: D1Database, gameId: string): Promise<Liv
 
 async function loadActiveSnapshot(db: D1Database, gameId: string): Promise<LiveGameSnapshot> {
   await ensureActiveLiveGame(db, gameId);
-  const snapshot = await loadLiveGame(db, gameId);
-  if (!snapshot) throw new LiveNotFoundError(`No live game with id "${gameId}".`);
-  return snapshot;
+  return loadRequiredSnapshot(db, gameId);
 }
 
 async function auditEventExists(
@@ -511,21 +471,8 @@ export async function addLivePlayer(
     })
   );
 
-  await batchIdempotent(db, stmts, args.gameId);
+  await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
-}
-
-export async function setHostPlayer(
-  db: D1Database,
-  args: LiveMutationBase & { playerId: string }
-): Promise<LiveGameSnapshot> {
-  return updateLivePlayer(db, {
-    gameId: args.gameId,
-    clientEventId: args.clientEventId,
-    actorLabel: args.actorLabel,
-    playerId: args.playerId,
-    isHost: true,
-  });
 }
 
 export async function updateLivePlayer(
@@ -617,7 +564,7 @@ export async function updateLivePlayer(
     })
   );
 
-  await batchIdempotent(db, stmts, args.gameId);
+  await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
@@ -673,7 +620,7 @@ export async function addLiveEntry(
     bumpLiveGameStmt(db, args.gameId, now),
   ];
 
-  await batchIdempotent(db, stmts, args.gameId);
+  await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
@@ -768,7 +715,7 @@ export async function addBustedPaidHost(
     }),
   ];
 
-  await batchIdempotent(db, stmts, args.gameId);
+  await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
@@ -832,7 +779,7 @@ export async function addChipCheckpoint(
     throw new LiveValidationError('Invalid checkpoint type.');
   }
 
-  const bank = deriveLiveBankSummary(snapshot);
+  const bank = snapshot.bankSummary;
   const expected =
     args.checkpointType === 'set_bank_total'
       ? args.amountCents
@@ -874,7 +821,7 @@ export async function addChipCheckpoint(
       : bumpLiveGameStmt(db, args.gameId, now),
   ];
 
-  await batchIdempotent(db, stmts, args.gameId);
+  await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
@@ -906,7 +853,7 @@ export async function setLiveLedgerBalancing(
       `UPDATE live_games SET ledger_balancing = ?, version = version + 1, updated_at = ?
        WHERE id = ? AND status = 'active'`
     ).bind(JSON.stringify(ledgerBalancing), now, args.gameId),
-  ], args.gameId);
+  ]);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
@@ -1224,8 +1171,7 @@ function noopStmt(db: D1Database): D1PreparedStatement {
 
 async function batchIdempotent(
   db: D1Database,
-  stmts: D1PreparedStatement[],
-  _gameId: string
+  stmts: D1PreparedStatement[]
 ): Promise<void> {
   try {
     await db.batch(stmts);

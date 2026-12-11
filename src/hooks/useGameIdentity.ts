@@ -56,8 +56,6 @@ export function useGameIdentity(gameId: string | null): {
     gameId ? read(gameId) : null
   );
 
-  // Re-read whenever the game id flips (rare, but possible if the user
-  // navigates from /g/A to /g/B while keeping the SPA mounted).
   useEffect(() => {
     if (gameId === null) {
       setIdentityState(null);

@@ -217,10 +217,6 @@ interface FetchErr {
   response: Response;
 }
 
-/**
- * Resolve the ledger CSV for `pokernowGameId`. Handles the demo bootstrap
- * (asset-bound `demo-ledger.csv`) and the upstream PokerNow fetch.
- */
 async function fetchLedger(
   pokernowGameId: string,
   ctx: { env: Env; request: Request }

@@ -63,7 +63,6 @@ const CENTS_INFERENCE_THRESHOLD = 2000;
 
 interface Accumulator {
   playerId: string;
-  /** Raw native value (cents OR dollars) — converted to cents at the end. */
   netRaw: number;
   buyInRaw: number;
   buyOutRaw: number;

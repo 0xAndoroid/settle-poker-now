@@ -79,7 +79,7 @@ export function usePersistentGame(
   state: PersistentGameState;
   refresh: () => Promise<void>;
   togglePayment: (paymentId: string, completed: boolean) => Promise<void>;
-  savePaymentMethods: (args: SavePaymentMethodsArgs) => Promise<void>;
+  savePaymentMethods: (args: SavePaymentMethodsArgs) => Promise<boolean>;
   saveNote: (note: string | null) => Promise<void>;
   finalizeLegacy: () => Promise<boolean>;
 } {
@@ -105,8 +105,6 @@ export function usePersistentGame(
     abortRef.current = ctrl;
     try {
       const game = await fetchPersistentGame(gameId, ctrl.signal);
-      // Drop the response if a mutation completed mid-flight — it owns the
-      // authoritative state.
       if (Date.now() - lastMutationAtRef.current < MUTATION_POLL_GUARD_MS) {
         return;
       }
@@ -172,7 +170,6 @@ export function usePersistentGame(
   const reportError = useCallback((err: unknown) => {
     const message = errorMessage(err);
     onErrorRef.current?.(message);
-    return message;
   }, []);
 
 
@@ -230,8 +227,10 @@ export function usePersistentGame(
         });
         markMutation();
         setState({ status: 'success', game, error: null, errorStatus: null });
+        return true;
       } catch (err) {
         reportError(err);
+        return false;
       }
     },
     [actorLabel, gameId, markMutation, reportError]
@@ -273,5 +272,3 @@ export function usePersistentGame(
     finalizeLegacy,
   };
 }
-
-export const __MUTATION_POLL_GUARD_MS = MUTATION_POLL_GUARD_MS;

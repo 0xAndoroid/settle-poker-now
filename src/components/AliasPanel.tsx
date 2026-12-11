@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { FormError, PlayerSelectField } from './FormControls';
-import type { PersistedAlias, PersistedPlayer } from '@/lib/types';
+import type { AliasRule } from '@/lib/aliases';
+import type { LedgerRow } from '@/lib/types';
 
 interface AliasPanelProps {
   /** Raw players from the snapshot (pre-collapse). */
-  players: ReadonlyArray<PersistedPlayer>;
-  aliases: ReadonlyArray<PersistedAlias>;
-  onAddAlias: (input: { playerId: string; aliasToPlayerId: string }) => Promise<void>;
+  players: ReadonlyArray<LedgerRow>;
+  aliases: ReadonlyArray<AliasRule>;
+  onAddAlias: (input: AliasRule) => Promise<void>;
   onRemoveAlias: (playerId: string) => Promise<void>;
 }
 

@@ -73,10 +73,9 @@ export function roundLedgerRowsToDollars(rows: ReadonlyArray<LedgerRow>): Ledger
 export function roundAdjustmentAmountsToDollars<T extends { amountCents: number }>(
   adjustments: ReadonlyArray<T>
 ): T[] {
-  return adjustments.map((adjustment) => ({
-    ...adjustment,
-    amountCents: roundToHundred(adjustment.amountCents),
-  }));
+  return adjustments
+    .map((adjustment) => ({ ...adjustment, amountCents: roundToHundred(adjustment.amountCents) }))
+    .filter((adjustment) => adjustment.amountCents !== 0);
 }
 
 function roundToHundred(cents: number): number {
@@ -116,11 +115,6 @@ export function applyAdjustments(
   return Array.from(byId.values());
 }
 
-/**
- * Walk the isolation graph from `start` along the parent chain. Returns
- * either the chain ending in a non-isolated player (terminal hub) or the
- * cycle if one is found.
- */
 interface ChainResult {
   chain: string[];
   cycle: boolean;
@@ -142,13 +136,6 @@ function walkChain(start: string, parent: Map<string, string>): ChainResult {
   return { chain, cycle: false };
 }
 
-/**
- * Detect cycles in the isolation graph. Returns the set of player IDs that
- * participate in any cycle. A cycle is rejected wholesale — none of its
- * members settle automatically.
- *
- * Self-loops (player isolated to themselves) are treated as cycles.
- */
 function findCyclePlayerIds(
   rules: IsolationRule[],
   validPlayerIds: ReadonlySet<string>
@@ -199,20 +186,11 @@ function resolveIsolations(
 
   const balanceMap = new Map<string, EffectiveBalance>(balances.map((b) => [b.playerId, { ...b }]));
 
-  const childrenOf = new Map<string, string[]>();
-  for (const [child, par] of parent) {
-    if (!childrenOf.has(par)) childrenOf.set(par, []);
-    childrenOf.get(par)!.push(child);
-  }
-
-  // Players-with-no-children (true leaves of the isolation tree) are processed
-  // first. We do BFS from leaves up the chain.
   const inDegree = new Map<string, number>();
   for (const id of validPlayerIds) inDegree.set(id, 0);
-  for (const [par, kids] of childrenOf) {
-    inDegree.set(par, kids.length);
+  for (const par of parent.values()) {
+    inDegree.set(par, inDegree.get(par)! + 1);
   }
-
   const queue: string[] = [];
   for (const [id, deg] of inDegree) {
     if (deg === 0 && parent.has(id)) queue.push(id);
@@ -246,10 +224,7 @@ function resolveIsolations(
       }
     }
 
-    // Fold child's net into parent. Child no longer owes / is owed anything
-    // in the open pool; parent now carries the combined obligation.
     par.effectiveNetCents += child.effectiveNetCents;
-    child.effectiveNetCents = 0;
     removed.add(childId);
 
     const parentRemainingChildren = (inDegree.get(parentId) ?? 0) - 1;
@@ -283,11 +258,6 @@ function resolveIsolations(
  */
 export const OPTIMAL_PARTITION_LIMIT = 15;
 
-/**
- * Result of attempting an optimal partition. `partition` is a list of
- * disjoint sub-arrays of `EffectiveBalance` whose nets each sum to zero.
- * `kind` reports which algorithm settled the residual pool.
- */
 interface OptimalPartitionResult {
   partition: EffectiveBalance[][];
   kind: 'optimal' | 'greedy-fallback';
@@ -349,7 +319,7 @@ function partitionOptimally(balances: EffectiveBalance[]): OptimalPartitionResul
 
   // Sort by playerId for determinism — bit i corresponds to the i-th id
   // in lexicographic order.
-  const sorted = nonZero.slice().sort((a, b) => a.playerId.localeCompare(b.playerId));
+  const sorted = nonZero.sort((a, b) => a.playerId.localeCompare(b.playerId));
   const N = sorted.length;
   const FULL = (1 << N) - 1;
   const nets = sorted.map((b) => b.effectiveNetCents);
@@ -410,8 +380,6 @@ function partitionOptimally(balances: EffectiveBalance[]): OptimalPartitionResul
     subsetMasks.push(S);
     cursor ^= S;
   }
-  // Sort subsets for determinism (smallest mask first → naturally
-  // groups by smallest playerId in each subset).
   subsetMasks.sort((a, b) => a - b);
 
   const partition: EffectiveBalance[][] = subsetMasks.map((S) => {
@@ -426,8 +394,6 @@ function partitionOptimally(balances: EffectiveBalance[]): OptimalPartitionResul
     return out;
   });
 
-  // Each zero-net player joins the partition as a size-1 trivial subset
-  // (no transactions) — keeps the count of "subsets" honest for the UI.
   for (const b of zeroNet) partition.push([b]);
 
   return { partition, kind: 'optimal' };
@@ -509,8 +475,6 @@ function settleResidualGroups(groups: EffectiveBalance[][]): ResidualSettlementR
   return { txns: residualTxns, algorithm, subsetCount };
 }
 
-type RailCapability = PaymentPreference['rail'] | 'both';
-
 interface PaymentPreferenceSettlement {
   settlement: ResidualSettlementResult | null;
   status: SettlementPlan['paymentPreferenceStatus'];
@@ -530,77 +494,21 @@ function paymentPreferenceMap(
   return preferenceByPlayer;
 }
 
-function railFor(
-  playerId: string,
-  preferenceByPlayer: ReadonlyMap<string, PaymentPreference['rail']>
-): RailCapability {
-  return preferenceByPlayer.get(playerId) ?? 'both';
-}
-
-function railsAreCompatible(
-  fromId: string,
-  toId: string,
-  preferenceByPlayer: ReadonlyMap<string, PaymentPreference['rail']>
-): boolean {
-  const fromRail = railFor(fromId, preferenceByPlayer);
-  const toRail = railFor(toId, preferenceByPlayer);
-  return fromRail === 'both' || toRail === 'both' || fromRail === toRail;
-}
-
 function greedySettleWithRailProxy(
   balances: EffectiveBalance[],
   preferenceByPlayer: ReadonlyMap<string, PaymentPreference['rail']>,
   proxyPlayerId: string
 ): SettlementTxn[] {
-  const debtors: { playerId: string; amount: number }[] = [];
-  const creditors: { playerId: string; amount: number }[] = [];
-
-  for (const b of balances) {
-    if (b.effectiveNetCents < 0) {
-      debtors.push({ playerId: b.playerId, amount: -b.effectiveNetCents });
-    } else if (b.effectiveNetCents > 0) {
-      creditors.push({ playerId: b.playerId, amount: b.effectiveNetCents });
-    }
-  }
-
   const txns: SettlementTxn[] = [];
-
-  while (debtors.length > 0 && creditors.length > 0) {
-    debtors.sort((a, b) => b.amount - a.amount || a.playerId.localeCompare(b.playerId));
-    creditors.sort((a, b) => b.amount - a.amount || a.playerId.localeCompare(b.playerId));
-
-    const debtor = debtors[0]!;
-    const creditor = creditors[0]!;
-    const transfer = Math.min(debtor.amount, creditor.amount);
-
-    if (railsAreCompatible(debtor.playerId, creditor.playerId, preferenceByPlayer)) {
-      txns.push({
-        fromId: debtor.playerId,
-        toId: creditor.playerId,
-        amountCents: transfer,
-      });
+  for (const payment of greedySettle(balances)) {
+    const fromRail = preferenceByPlayer.get(payment.fromId);
+    const toRail = preferenceByPlayer.get(payment.toId);
+    if (fromRail && toRail && fromRail !== toRail) {
+      txns.push({ ...payment, toId: proxyPlayerId }, { ...payment, fromId: proxyPlayerId });
     } else {
-      txns.push(
-        {
-          fromId: debtor.playerId,
-          toId: proxyPlayerId,
-          amountCents: transfer,
-        },
-        {
-          fromId: proxyPlayerId,
-          toId: creditor.playerId,
-          amountCents: transfer,
-        }
-      );
+      txns.push(payment);
     }
-
-    debtor.amount -= transfer;
-    creditor.amount -= transfer;
-
-    if (debtor.amount === 0) debtors.shift();
-    if (creditor.amount === 0) creditors.shift();
   }
-
   return txns;
 }
 
@@ -627,7 +535,7 @@ function settleWithPaymentPreferences(
   const zellePlayerIds = zelleOnly.map((b) => b.playerId).sort();
 
   if (both.length > 0) {
-    const proxyPlayerId = both.slice().sort((a, b) => a.playerId.localeCompare(b.playerId))[0]!
+    const proxyPlayerId = both.sort((a, b) => a.playerId.localeCompare(b.playerId))[0]!
       .playerId;
     return {
       settlement: {
@@ -660,7 +568,7 @@ function settleWithPaymentPreferences(
   }
 
   return {
-    settlement: settleResidualGroups([venmoOnly, zelleOnly].filter((group) => group.length > 0)),
+    settlement: settleResidualGroups([venmoOnly, zelleOnly]),
     status: {
       applied: true,
       reason: 'applied',
@@ -674,22 +582,14 @@ function collapsePaymentPreferences(
   preferences: ReadonlyArray<PaymentPreference>,
   canonical: ReadonlyMap<string, string>
 ): PaymentPreference[] {
-  const byPlayer = new Map<
-    string,
-    { preference: PaymentPreference; writtenOnCanonical: boolean }
-  >();
+  const byPlayer = new Map<string, PaymentPreference>();
   for (const preference of preferences) {
     const playerId = canonicalOf(preference.playerId, canonical);
-    const writtenOnCanonical = playerId === preference.playerId;
-    const existing = byPlayer.get(playerId);
-    if (!existing || writtenOnCanonical) {
-      byPlayer.set(playerId, {
-        preference: { playerId, rail: preference.rail },
-        writtenOnCanonical,
-      });
+    if (!byPlayer.has(playerId) || playerId === preference.playerId) {
+      byPlayer.set(playerId, { playerId, rail: preference.rail });
     }
   }
-  return Array.from(byPlayer.values()).map((entry) => entry.preference);
+  return Array.from(byPlayer.values());
 }
 
 /**

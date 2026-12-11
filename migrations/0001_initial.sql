@@ -4,7 +4,7 @@
 
 CREATE TABLE games (
   id                TEXT PRIMARY KEY,             -- short slug (8 chars base32)
-  pokernow_game_id  TEXT NOT NULL,                -- the original PokerNow game id
+  pokernow_game_id  TEXT NOT NULL,
   source_unit       TEXT NOT NULL CHECK (source_unit IN ('cents','dollars')),
   unit_provenance   TEXT NOT NULL DEFAULT 'header' CHECK (unit_provenance IN ('header','heuristic','user')),
   started_at        INTEGER,                      -- ms since epoch (from CSV); nullable
@@ -18,7 +18,7 @@ CREATE TABLE players (
   game_id    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
   player_id  TEXT NOT NULL,                       -- PokerNow player_id
   nickname   TEXT NOT NULL,
-  net_cents  INTEGER NOT NULL,                    -- session net (already in cents internally)
+  net_cents  INTEGER NOT NULL,
   PRIMARY KEY (game_id, player_id)
 );
 

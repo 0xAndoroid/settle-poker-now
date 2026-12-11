@@ -93,6 +93,16 @@ describe('createGameFinalized — validation', () => {
     ).rejects.toThrowError(/positive/i);
   });
 
+  it('rejects fractional cents before rounding prior payments', async () => {
+    await expect(
+      createGameFinalized(stubDb, {
+        ...baseInput(),
+        adjustments: [{ fromPlayerId: 'a', toPlayerId: 'k', amountCents: 1.5 }],
+        roundToDollars: true,
+      })
+    ).rejects.toBeInstanceOf(CreateFinalizedValidationError);
+  });
+
   it('rejects a self-isolation rule', async () => {
     await expect(
       createGameFinalized(stubDb, {

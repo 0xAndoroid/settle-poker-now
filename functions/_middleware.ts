@@ -28,9 +28,6 @@ const injectGameMeta: PagesFunction<Env> = async (ctx) => {
   if (!match) {
     return ctx.next();
   }
-  // Only HTML requests need the rewrite. Asset requests (CSS, JS) still
-  // get the standard handling — they're served by the static asset binding,
-  // which the middleware shouldn't touch.
   const accept = ctx.request.headers.get('Accept') ?? '';
   if (!accept.includes('text/html') && !accept.includes('*/*') && accept !== '') {
     return ctx.next();

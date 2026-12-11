@@ -210,9 +210,6 @@ describe('isMobileUserAgent', () => {
 
 describe('detectMobilePlatform', () => {
   it('returns "desktop" under jsdom (default UA does not match the mobile regex)', () => {
-    // jsdom's default UA looks like "Mozilla/5.0 (linux) AppleWebKit/...
-    // jsdom/x.y.z" — no iPhone/iPad/iPod/Android. The function should
-    // collapse that to 'desktop'.
     expect(detectMobilePlatform()).toBe('desktop');
   });
 });

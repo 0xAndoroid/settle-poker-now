@@ -16,10 +16,8 @@ const CLIENT_EVENT_HEADER = 'X-Client-Event-Id';
 function headers(args: {
   actorLabel?: string | null;
   clientEventId?: string | null;
-  json?: boolean;
 }): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (args.json !== false) out['Content-Type'] = 'application/json';
+  const out: Record<string, string> = { 'Content-Type': 'application/json' };
   if (args.actorLabel) out[ACTOR_HEADER] = args.actorLabel;
   if (args.clientEventId) out[CLIENT_EVENT_HEADER] = args.clientEventId;
   return out;

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Adjustment, LedgerRow, LiveGameSnapshot } from '../../src/lib/types';
 import { CreateFinalizedValidationError } from './db';
-import { hasLivePlayerNameConflict, validateLiveIsolationRules } from './live-db';
+import { hasLivePlayerNameConflict } from '../../src/lib/livePlayers';
+import { validateLiveIsolationRules } from './live-db';
 
 const rows: LedgerRow[] = [
   {
