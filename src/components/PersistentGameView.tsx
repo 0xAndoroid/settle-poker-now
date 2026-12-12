@@ -11,7 +11,7 @@ import { useGameIdentity } from '@/hooks/useGameIdentity';
 import { gamePath } from '@/lib/routing';
 import { copyText } from '@/lib/clipboard';
 import { formatDollars } from '@/lib/money';
-import { canonicalOf, buildCanonicalMap } from '@/lib/aliases';
+import { canonicalOf } from '@/lib/aliases';
 import { projectPersistedSnapshot } from '@/lib/persistedProjection';
 import {
   buildPersistedRecentGameEntry,
@@ -72,10 +72,9 @@ export function PersistentGameView({
     }
     return map;
   }, [game]);
-  const currentPaymentPlayerId = useMemo(() => {
-    if (!identity || !game) return null;
-    return canonicalOf(identity.playerId, buildCanonicalMap(game.aliases));
-  }, [game, identity]);
+  const currentPaymentPlayerId = identity && projection
+    ? canonicalOf(identity.playerId, projection.plan.canonical)
+    : null;
 
   useEffect(() => {
     if (state.errorStatus === 404) {
@@ -122,24 +121,25 @@ export function PersistentGameView({
     }
   }, [onTickerChange, projection, state.game]);
 
+  const shareUrl = game && typeof window !== 'undefined'
+    ? `${window.location.origin}${gamePath(game.game.id)}?rev=${game.game.updatedAt}`
+    : null;
   const handleCopyLink = useCallback(async () => {
-    if (typeof window === 'undefined') return;
-    const fullUrl = `${window.location.origin}${gamePath(gameId)}`;
-    const ok = await copyText(fullUrl);
+    if (!shareUrl) return;
+    const ok = await copyText(shareUrl);
     pushToast(
-      ok ? 'link copied — paste in chat for a live preview' : 'could not copy link',
+      ok ? 'link copied' : 'could not copy link',
       ok ? 'success' : 'error'
     );
-  }, [gameId, pushToast]);
+  }, [shareUrl, pushToast]);
 
   const handleShare = useCallback(async () => {
-    if (typeof window === 'undefined') return;
-    const fullUrl = `${window.location.origin}${gamePath(gameId)}`;
+    if (!shareUrl) return;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
           title: 'settle.andrew.ee — settlement',
-          url: fullUrl,
+          url: shareUrl,
         });
         return;
       } catch (err) {
@@ -147,9 +147,9 @@ export function PersistentGameView({
         if ((err as Error).name === 'AbortError') return;
       }
     }
-    const ok = await copyText(fullUrl);
+    const ok = await copyText(shareUrl);
     pushToast(ok ? 'link copied' : 'could not share or copy link', ok ? 'success' : 'error');
-  }, [gameId, pushToast]);
+  }, [shareUrl, pushToast]);
 
   const openPaymentDetails = useCallback(() => setPaymentDetailsOpen(true), []);
 
@@ -240,14 +240,16 @@ export function PersistentGameView({
               <button
                 type="button"
                 onClick={() => void handleFinalizeLegacy()}
+                disabled={!plan.isFullyBalanced}
                 className="btn btn-fill btn-sm"
               >
                 finalize ›
               </button>
             </div>
             <p className="px-4 py-3 text-[12.5px] text-fg-dim leading-relaxed">
-              This game was created before finalize-on-create existed. Click finalize to lock the
-              plan in. Marking payments works either way.
+              {plan.isFullyBalanced
+                ? 'This game was created before finalize-on-create existed. Click finalize to lock the plan in. Marking payments works either way.'
+                : 'You can’t finalize an incomplete plan. Check the rules and balances with the group.'}
             </p>
           </div>
         )}

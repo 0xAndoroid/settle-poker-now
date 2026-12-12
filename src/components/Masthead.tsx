@@ -46,7 +46,7 @@ export function Masthead({ onReset, showReset, ticker }: MastheadProps) {
 
       {ticker && ticker.length > 0 && (
         <div>
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 h-9 flex items-center gap-5 sm:gap-7 overflow-x-auto scrollbar-none">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6 h-9 flex items-center gap-2 sm:gap-7 overflow-x-auto scrollbar-none">
             {ticker.map((item, i) => (
               <span
                 key={i}
@@ -70,7 +70,7 @@ export function Masthead({ onReset, showReset, ticker }: MastheadProps) {
                   {item.value}
                 </span>
                 {i < ticker.length - 1 && (
-                  <span className="ml-5 sm:ml-7 text-line-strong" aria-hidden="true">
+                  <span className="ml-2 sm:ml-7 text-line-strong" aria-hidden="true">
                     /
                   </span>
                 )}

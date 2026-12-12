@@ -8,10 +8,6 @@
  * Concurrency notes:
  *   - D1 is SQLite under the hood; multi-statement transactions go through
  *     `db.batch([...])` which executes atomically.
- *   - Only changes to the merged roster, effective balances or isolation
- *     rules rebuild the plan. Existing `payments` rows are matched
- *     by (from_player_id, to_player_id, amount_cents) and their completion
- *     state is preserved across re-derivation.
  */
 
 import {
@@ -24,6 +20,7 @@ import {
   settlementInputs,
 } from '../../src/lib/settle';
 import { DEFAULT_LEDGER_BALANCING, parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
+import { findIsolationCycles, projectSettlementPlan } from '../../src/lib/persistedProjection';
 import {
   buildCanonicalMap,
   canonicalize,
@@ -591,6 +588,9 @@ export async function insertFinalizedGameSnapshot(
     paymentPreferences
   );
 
+  if (plan.cyclePlayerIds.length) {
+    throw new CreateFinalizedValidationError('Isolation rules form a cycle.');
+  }
   const now = Date.now();
   checkConfirmedPayments(plan.txns, input.confirmedPayments);
   const maxAttempts = input.id ? 5 : 4;
@@ -1112,6 +1112,9 @@ async function setGameLock(
   if (args.expectedUpdatedAt !== undefined && game.updatedAt !== args.expectedUpdatedAt) {
     throw new ConflictError('The game changed. Review the latest settlement.');
   }
+  if (lock && !projectSettlementPlan(current).isFullyBalanced) {
+    throw new ConflictError('Cannot finalize an incomplete settlement.');
+  }
   const when = unchanged(game);
   const now = Date.now();
   const [, update] = await db.batch([
@@ -1276,9 +1279,9 @@ async function commitEdit(
     buyInCents: p.buyInCents ?? 0,
     buyOutCents: p.buyOutCents ?? 0,
   }));
-  const inputs = (snap: DbGameSnapshot) => settlementInputs(
+  const inputs = (snap: DbGameSnapshot, paid: DbPayment[] = []) => settlementInputs(
     rows,
-    snap.adjustments.map((a) => ({
+    [...snap.adjustments, ...paid].map((a) => ({
       id: a.id,
       fromId: a.fromPlayerId,
       toId: a.toPlayerId,
@@ -1288,17 +1291,47 @@ async function commitEdit(
     snap.aliases
   );
   const previous = inputs(original);
-  const { canonical, rules, balances } = inputs({ ...original, ...changes });
+  const next = { ...original, ...changes };
+  const { canonical, rules, balances } = inputs(next);
   const nets = new Map(previous.balances.map((b) => [b.playerId, b.effectiveNetCents]));
   const targets = new Map(previous.rules.map((r) => [r.playerId, r.counterpartId]));
   // Games store the routes, but not the rail preferences needed to reconstruct them.
   const rebuild = balances.length !== nets.size ||
     balances.some((b) => nets.get(b.playerId) !== b.effectiveNetCents) ||
     rules.length !== targets.size ||
-    rules.some((r) => targets.get(r.playerId) !== r.counterpartId);
+    rules.some((r) => targets.get(r.playerId) !== r.counterpartId) ||
+    original.payments.some((p) =>
+      previous.canonical.get(p.fromPlayerId) !== canonical.get(p.fromPlayerId) ||
+      previous.canonical.get(p.toPlayerId) !== canonical.get(p.toPlayerId)
+    );
   if (rebuild) {
-    const plan = buildSettlementPlan(balances, rules);
-    stmts.push(...replacePayments(db, gameId, plan, original.payments, canonical, when));
+    const previousCycle = findIsolationCycles(previous.rules);
+    const cycle = findIsolationCycles(rules);
+    // Independent legacy cycles must be removable one rule at a time.
+    const newCycle = rules.some((r) =>
+      cycle.includes(r.playerId) &&
+      (!previousCycle.includes(r.playerId) || targets.get(r.playerId) !== r.counterpartId)
+    );
+    if (newCycle) {
+      throw new ConflictError('This change would create an isolation cycle.');
+    }
+    // A second edit can no longer see the cycle, but must still credit the same transfers.
+    const paid = original.payments.filter((p) => p.completedAt !== null);
+    const creditIds = new Set<string>();
+    if (paid.length && (previousCycle.length || previous.canonical.size < original.aliases.length)) {
+      for (const p of paid) creditIds.add(p.id);
+      stmts.push(db.prepare(
+        `UPDATE payments SET recovery_credit = 1 WHERE game_id = ? AND completed_at IS NOT NULL AND ${when.sql}`
+      ).bind(gameId, ...when.values));
+    } else if (paid.length) {
+      const { results } = await db.prepare(
+        'SELECT id FROM payments WHERE game_id = ? AND recovery_credit = 1 AND completed_at IS NOT NULL'
+      ).bind(gameId).all<{ id: string }>();
+      for (const p of results) creditIds.add(p.id);
+    }
+    const credits = paid.filter((p) => creditIds.has(p.id));
+    const plan = buildSettlementPlan(credits.length ? inputs(next, credits).balances : balances, rules);
+    stmts.push(...replacePayments(db, gameId, plan, original.payments, canonical, when, creditIds));
   }
   // Every statement checks the same revision. Advance it last, including for same-ms edits.
   stmts.push(db.prepare(
@@ -1328,7 +1361,8 @@ function replacePayments(
   plan: SettlementPlan,
   oldPayments: DbPayment[],
   canonical: ReadonlyMap<string, string>,
-  when: WriteCondition
+  when: WriteCondition,
+  creditIds: ReadonlySet<string>
 ): D1PreparedStatement[] {
   const slots = new Map<string, number[]>();
   plan.txns.forEach((txn, position) => {
@@ -1347,7 +1381,12 @@ function replacePayments(
   };
   // An alias can collide with an unchanged payment, whether paid or still open.
   const remaining: DbPayment[] = [];
+  let firstPosition = 0;
   for (const p of oldPayments) {
+    if (creditIds.has(p.id)) {
+      firstPosition = Math.max(firstPosition, p.position + 1);
+      continue;
+    }
     if (!reserve(p, p.fromPlayerId, p.toPlayerId) && canonical.size) remaining.push(p);
   }
   for (const p of remaining) {
@@ -1356,7 +1395,8 @@ function replacePayments(
 
   const now = Date.now();
   const stmts: D1PreparedStatement[] = [
-    db.prepare(`DELETE FROM payments WHERE game_id = ? AND ${when.sql}`).bind(gameId, ...when.values),
+    db.prepare(`DELETE FROM payments WHERE game_id = ? AND (recovery_credit = 0 OR completed_at IS NULL) AND ${when.sql}`)
+      .bind(gameId, ...when.values),
   ];
 
   for (const [position, txn] of plan.txns.entries()) {
@@ -1379,7 +1419,7 @@ function replacePayments(
           txn.toId,
           txn.amountCents,
           txn.forced ? 1 : 0,
-          position,
+          firstPosition + position,
           completedAt,
           completedBy,
           now,

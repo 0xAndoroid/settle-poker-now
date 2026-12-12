@@ -16,7 +16,10 @@ export interface PersistedLedgerAdjustment {
   amountCents: number;
 }
 
-interface PersistedSettlementPlan extends SettlementPlan {
+export interface PersistedSettlementPlan extends SettlementPlan {
+  canonical: ReadonlyMap<string, string>;
+  unresolvedAliasIds: ReadonlySet<string>;
+  ambiguousPaymentIds: ReadonlySet<string>;
   pendingPlayerIds: ReadonlySet<string>;
   settledCount: number;
   allSettled: boolean;
@@ -31,10 +34,6 @@ export interface PersistedSnapshotProjection {
    * proportional settlement net persisted at finalization.
    */
   originalBalances: EffectiveBalance[];
-  /**
-   * Post-modification balances used by payment rows for nickname lookup after
-   * aliases collapse the roster.
-   */
   balances: EffectiveBalance[];
   proportionalAdjustments: PersistedLedgerAdjustment[];
   plan: PersistedSettlementPlan;
@@ -147,16 +146,27 @@ export function projectSettlementPlan(
 
   const { rules } = collapseIsolations(snap.isolations, canonical);
   const cyclePlayerIds = findIsolationCycles(rules);
+  // buildCanonicalMap omits both cyclic aliases and sources that lead into a cycle.
+  const unresolvedAliasIds = new Set(
+    snap.aliases.map((a) => a.playerId).filter((id) => !canonical.has(id))
+  );
+  const ambiguousPaymentIds = new Set<string>();
+  const pendingPlayerIds = new Set([...cyclePlayerIds, ...unresolvedAliasIds]);
 
   // Completed legs still allocate money. Opposite shortfalls cannot cancel across players.
   const remaining = new Map(balances.map((b) => [b.playerId, b.effectiveNetCents]));
-  for (const txn of txns) {
-    const from = canonicalOf(txn.fromId, canonical);
-    const to = canonicalOf(txn.toId, canonical);
+  for (const txn of snap.payments) {
+    const from = canonicalOf(txn.fromPlayerId, canonical);
+    const to = canonicalOf(txn.toPlayerId, canonical);
+    if (unresolvedAliasIds.has(from) || unresolvedAliasIds.has(to) ||
+      (from === to && txn.completedAt === null)) {
+      ambiguousPaymentIds.add(txn.id);
+      pendingPlayerIds.add(from);
+      pendingPlayerIds.add(to);
+    }
     remaining.set(from, (remaining.get(from) ?? 0) + txn.amountCents);
     remaining.set(to, (remaining.get(to) ?? 0) - txn.amountCents);
   }
-  const pendingPlayerIds = new Set(cyclePlayerIds);
   let residueCents = 0;
   for (const [id, cents] of remaining) {
     if (cents !== 0) pendingPlayerIds.add(id);
@@ -171,6 +181,9 @@ export function projectSettlementPlan(
 
   return {
     txns,
+    canonical,
+    unresolvedAliasIds,
+    ambiguousPaymentIds,
     pendingPlayerIds,
     settledCount,
     allSettled: isFullyBalanced && txns.length > 0 && settledCount === txns.length,

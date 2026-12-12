@@ -1,0 +1,1 @@
+ALTER TABLE payments ADD COLUMN recovery_credit INTEGER NOT NULL DEFAULT 0;

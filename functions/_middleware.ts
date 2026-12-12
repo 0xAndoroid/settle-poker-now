@@ -37,19 +37,27 @@ const injectGameMeta: PagesFunction<Env> = async (ctx) => {
   const gameId = match[1]!;
   const snapshot = await loadGame(ctx.env.DB, gameId).catch(() => null);
 
-  const response = await ctx.next();
+  // The static shell's validators say nothing about the current game revision.
+  const headers = new Headers(ctx.request.headers);
+  headers.delete('If-None-Match');
+  headers.delete('If-Modified-Since');
+  const response = await ctx.next(ctx.request, { headers });
   if (!response.ok || !response.headers.get('Content-Type')?.includes('text/html')) {
     return response;
   }
 
   const meta = buildMeta(gameId, snapshot, url.origin);
-  return new HTMLRewriter()
+  const page = new HTMLRewriter()
     .on('head', new HeadInjector(meta))
     .on('title', new TitleSetter(meta.title))
     .on('meta[property^="og:"]', new RemoveExistingOg())
     .on('meta[name^="twitter:"]', new RemoveExistingOg())
     .on('meta[name="description"]', new RemoveExistingOg())
     .transform(response);
+  page.headers.delete('ETag');
+  page.headers.delete('Last-Modified');
+  page.headers.set('Cache-Control', 'no-store');
+  return page;
 };
 
 export const onRequest: PagesFunction<Env>[] = [recordUncaughtErrors, injectGameMeta];
@@ -67,13 +75,13 @@ function buildMeta(
   snapshot: DbGameSnapshot | null,
   origin: string
 ): PageMeta {
-  const ogUrl = `${origin}/g/${gameId}`;
+  const url = `${origin}/g/${gameId}`;
   if (!snapshot) {
     return {
       title: 'settle.andrew.ee · poker night settlement',
       description: 'A persistent settlement plan for a PokerNow game.',
       ogImage: `${origin}/og/${gameId}.png`,
-      ogUrl,
+      ogUrl: url,
     };
   }
   const { game, players, payments } = snapshot;
@@ -96,9 +104,8 @@ function buildMeta(
       ? `All settled. ${totalUsd} moved across ${players.length} players. settle.andrew.ee`
       : `${settledCount}/${payments.length} payments settled · ${totalUsd} moved · settle.andrew.ee`;
 
-  // Cache-bust the OG image whenever the snapshot changes so unfurl
-  // crawlers always see a fresh render after a payment is marked.
-  const ogImage = `${origin}/og/${game.id}.png?v=${game.updatedAt}`;
+  const ogUrl = `${url}?rev=${game.updatedAt}`;
+  const ogImage = `${origin}/og/${game.id}.png?rev=${game.updatedAt}`;
 
   return { title, description, ogImage, ogUrl };
 }

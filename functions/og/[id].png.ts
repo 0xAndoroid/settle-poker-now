@@ -9,13 +9,6 @@
  * brand wordmark, no spotlight) and lets the ledger rows breathe:
  *   - ≤ 8 payments  → single centered column, generous vertical spacing
  *   - 9-15 payments → two columns side by side, slightly tighter dy
- * A faint "settle.andrew.ee" tag sits in the bottom-right corner. That
- * is the only thing on the canvas besides payments.
- *
- * Caching: keyed in `caches.default` by the full URL including
- * `?v=<updated_at>`, so middleware's cache-bust query parameter forces
- * a fresh render whenever the snapshot changes.
- *
  * Font: JetBrains Mono Regular, fetched from the static-asset binding
  * once per cold start and cached in module scope.
  */
@@ -68,26 +61,24 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     return errorResponse(400, 'Invalid game id.');
   }
 
-  const cache = caches.default;
-  const cacheKey = new Request(ctx.request.url, ctx.request);
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached;
-
   const snapshot = await loadGame(ctx.env.DB, id);
   if (!snapshot) {
     return errorResponse(404, `No persistent game with id "${id}".`);
   }
 
-  // Debug knob — `?fakeN=15` swaps the snapshot's payments for N
-  // synthetic ones so we can verify the two-column layout visually
-  // before any real 15-payment game exists. Bypasses the cache check
-  // above (the URL changes with the query param) so re-renders
-  // freshly each time. NOT a security concern: read-only, idempotent,
-  // and the synthetic payments don't touch D1.
-  const fakeN = parseInt(
-    new URL(ctx.request.url).searchParams.get('fakeN') ?? '0',
-    10
-  );
+  const url = new URL(ctx.request.url);
+  const fakeN = parseInt(url.searchParams.get('fakeN') ?? '0', 10);
+  // Even old preview URLs are live. Only the worker can verify the current revision.
+  url.search = `?rev=${snapshot.game.updatedAt}`;
+  if (fakeN > 0) url.searchParams.set('fakeN', String(fakeN));
+  const headers = {
+    ...CORS_HEADERS,
+    'Content-Type': 'image/png',
+    'Cache-Control': 'no-store',
+  };
+  const cached = await caches.default.match(url);
+  if (cached) return new Response(cached.body, { headers });
+
   const renderable = fakeN > 0 ? withSyntheticPayments(snapshot, fakeN) : snapshot;
 
   let pngBytes: Uint8Array;
@@ -109,18 +100,10 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     return errorResponse(500, `OG render failed: ${(err as Error).message}`);
   }
 
-  const headers = new Headers();
-  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v as string);
-  headers.set('Content-Type', 'image/png');
-  headers.set('Content-Length', String(pngBytes.byteLength));
-  headers.set(
-    'Cache-Control',
-    'public, max-age=300, s-maxage=86400, immutable'
-  );
-
-  const body = new Uint8Array(pngBytes);
-  const response = new Response(body, { status: 200, headers });
-  ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  const response = new Response(new Uint8Array(pngBytes), { headers });
+  const stored = response.clone();
+  stored.headers.set('Cache-Control', 'public, max-age=86400');
+  ctx.waitUntil(caches.default.put(url, stored));
   return response;
 };
 
@@ -193,16 +176,18 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
 
 function renderSvg(snap: DbGameSnapshot): string {
   const { players, payments } = snap;
+  const { isFullyBalanced, ambiguousPaymentIds } = projectSettlementPlan(snap);
   const nameById = new Map(players.map((p) => [p.playerId, p.nickname]));
+  const listed = payments.filter((p) => !ambiguousPaymentIds.has(p.id) || p.completedAt !== null);
   const orderedPayments = orderPaymentsBySenderTotal(
-    payments.map((payment) => ({
+    listed.map((payment) => ({
       ...payment,
       fromId: payment.fromPlayerId,
       toId: payment.toPlayerId,
     }))
   ).map(({ payment }) => payment);
   const visiblePayments = orderedPayments.slice(0, MAX_DISPLAYED_PAYMENTS);
-  const overflow = payments.length - visiblePayments.length;
+  const overflow = orderedPayments.length - visiblePayments.length;
 
   const rowsSvg = renderPaymentRows(visiblePayments, nameById);
 
@@ -211,7 +196,6 @@ function renderSvg(snap: DbGameSnapshot): string {
       ? `<text x="${W / 2}" y="${H - 64}" font-family="JetBrains Mono" font-size="20" font-weight="600" fill="#8d8e93" text-anchor="middle">+${overflow} more payment${overflow === 1 ? '' : 's'}</text>`
       : '';
 
-  const { isFullyBalanced } = projectSettlementPlan(snap);
   const statusMessage =
     visiblePayments.length === 0
       ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#8d8e93" text-anchor="middle" letter-spacing="6">${isFullyBalanced ? 'already settled.' : 'settlement pending.'}</text>`

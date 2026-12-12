@@ -98,6 +98,7 @@ test('an incomplete plan stays pending for the game and only the affected player
     await page.goto('/g/fixture1');
     await expect(panel).toContainText(`you are ${id} · ${status}`);
     await expect(page).toHaveTitle(/^Settlement pending/);
+    await expect(page.getByRole('button', { name: /^finalize/i })).toBeDisabled();
     await expect(panel).not.toContainText('1/1 settled');
   }
 });

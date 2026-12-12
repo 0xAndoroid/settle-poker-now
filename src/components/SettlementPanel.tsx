@@ -1,4 +1,5 @@
 import { formatDollars } from '@/lib/money';
+import type { PersistedSettlementPlan } from '@/lib/persistedProjection';
 import type {
   EffectiveBalance,
   PersistedPaymentMethod,
@@ -14,7 +15,7 @@ export interface PaymentCompletion {
 }
 
 interface SettlementPanelProps {
-  plan: SettlementPlan & { pendingPlayerIds?: ReadonlySet<string> };
+  plan: SettlementPlan | PersistedSettlementPlan;
   balances: EffectiveBalance[];
   /**
    * Server-side payment ids, parallel to `plan.txns`. Required when
@@ -82,6 +83,8 @@ export function SettlementPanel({
 
   const persistent = !!paymentIds && !!completionByPaymentId;
   const incomplete = persistent && !plan.isFullyBalanced;
+  const saved = 'pendingPlayerIds' in plan ? plan : null;
+  const owner = (id: string) => saved?.canonical.get(id) ?? id;
   let settledCount = 0;
   let outstandingCount = plan.txns.length;
   if (persistent) {
@@ -109,11 +112,12 @@ export function SettlementPanel({
     let collectCount = 0;
     let involved = false;
     plan.txns.forEach((t, i) => {
-      const isSender = t.fromId === currentPlayerId;
-      const isRecipient = t.toId === currentPlayerId;
+      const isSender = owner(t.fromId) === currentPlayerId;
+      const isRecipient = owner(t.toId) === currentPlayerId;
       if (!isSender && !isRecipient) return;
       involved = true;
       const id = paymentIds![i];
+      if (id && saved?.ambiguousPaymentIds.has(id)) return;
       const c = id ? completionByPaymentId!.get(id) : undefined;
       if (c && c.completedAt !== null) return;
       if (isSender) {
@@ -137,7 +141,7 @@ export function SettlementPanel({
         }`
       );
     }
-    if (plan.pendingPlayerIds?.has(currentPlayerId) ?? plan.cyclePlayerIds.includes(currentPlayerId)) {
+    if (saved?.pendingPlayerIds.has(currentPlayerId) ?? plan.cyclePlayerIds.includes(currentPlayerId)) {
       parts.push('settlement pending');
     }
     identitySummary =
@@ -252,6 +256,17 @@ export function SettlementPanel({
         </div>
       )}
 
+      {saved && (saved.unresolvedAliasIds.size > 0 || saved.ambiguousPaymentIds.size > 0) && (
+        <p className="px-4 py-3 text-[13px] text-fg-dim break-words">
+          <strong className="text-fg">
+            {saved.unresolvedAliasIds.size
+              ? `Conflicting aliases: ${Array.from(saved.unresolvedAliasIds, (id) => nameById.get(id) ?? id).join(', ')}.`
+              : 'A payment connects two names for the same player.'}
+          </strong>{' '}
+          Confirm who already paid before sending money.
+        </p>
+      )}
+
       {hasCycle && (
         <div className="px-4 py-3 border-b border-line bg-loss/5">
           <div className="flex items-center gap-2 mb-1">
@@ -260,10 +275,11 @@ export function SettlementPanel({
               isolation cycle detected
             </span>
           </div>
-          <p className="text-[12.5px] text-fg-dim leading-relaxed">
-            <span className="text-fg font-semibold">{cycleNames.join(' → ')}</span>
-            {' '}form a cycle of isolation rules. Break the cycle in
-            “private rules” to settle these players.
+          <p className="text-[12.5px] text-fg-dim leading-relaxed break-words">
+            <span className="text-fg font-semibold">{cycleNames.join(', ')}</span>
+            {persistent
+              ? ' have conflicting private rules. This link can’t change them. Check the balance with the group before paying.'
+              : ' have conflicting private rules. Break the cycle in “private rules” to settle these players.'}
           </p>
         </div>
       )}
@@ -307,12 +323,13 @@ export function SettlementPanel({
             const completion = paymentId
               ? completionByPaymentId?.get(paymentId)
               : undefined;
-            const recipientMethod =
-              paymentMethodsByPlayerId?.get(t.toId) ?? null;
+            const recipientMethod = paymentId && saved?.ambiguousPaymentIds.has(paymentId)
+              ? null
+              : paymentMethodsByPlayerId?.get(t.toId) ?? null;
             const highlightsCurrentPlayer =
               currentPlayerId !== null &&
               currentPlayerId !== undefined &&
-              (t.fromId === currentPlayerId || t.toId === currentPlayerId);
+              (owner(t.fromId) === currentPlayerId || owner(t.toId) === currentPlayerId);
             return (
               <SettlementRow
                 key={paymentId ?? `${t.fromId}-${t.toId}-${i}`}
@@ -339,7 +356,7 @@ export function SettlementPanel({
       {plan.txns.length > 0 && (
         <div className="border-t border-line bg-fill-1 px-4 py-2.5 flex items-baseline justify-between gap-3">
           <span className="ticker-label-strong tabular-nums">
-            {persistent ? `${incomplete ? 'unpaid on list' : 'outstanding'} · ${outstandingCount}` : 'total'}
+            {persistent ? `${incomplete ? 'unchecked' : 'outstanding'} · ${outstandingCount}` : 'total'}
           </span>
           {persistent ? (
             <span className="num font-bold text-[15px] text-fg">

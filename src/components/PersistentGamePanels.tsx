@@ -119,7 +119,7 @@ function PersistentSettlement({
   return (
     <SettlementPanel
       plan={projection.plan}
-      balances={projection.balances}
+      balances={projection.originalBalances}
       paymentIds={paymentIds}
       completionByPaymentId={completionByPaymentId}
       onTogglePayment={onTogglePayment}

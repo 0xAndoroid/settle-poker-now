@@ -94,6 +94,7 @@ export async function fetchPersistentGame(
 ): Promise<PersistedGameSnapshot> {
   const res = await fetch(`/api/games/${encodeURIComponent(id)}`, {
     method: 'GET',
+    cache: 'no-store',
     signal,
     headers: { Accept: 'application/json' },
   });

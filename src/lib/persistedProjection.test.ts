@@ -125,6 +125,23 @@ describe('projectSettlementPlan', () => {
     expect(projectSettlementPlan(snap).allSettled).toBe(true);
   });
 
+  it('does not certify an allocated plan when opposite aliases hide a consolidated payment', () => {
+    const snap = baseSnap();
+    snap.players.push({ playerId: 'x', nickname: 'X', netCents: -5000 });
+    snap.players[1]!.netCents = 10_000;
+    snap.aliases = [
+      { playerId: 'x', aliasToPlayerId: 'a', createdAt: 1, createdBy: null },
+      { playerId: 'a', aliasToPlayerId: 'x', createdAt: 2, createdBy: null },
+    ];
+    snap.payments.push({ ...snap.payments[0]!, id: 'p2', position: 1, fromPlayerId: 'x' });
+    const plan = projectSettlementPlan(snap);
+    expect(plan.isFullyBalanced).toBe(false);
+    expect(plan.ambiguousPaymentIds).toEqual(new Set(['p1', 'p2']));
+    expect(plan.pendingPlayerIds).toEqual(new Set(['a', 'x', 'b']));
+    for (const p of snap.payments) p.completedAt = 1;
+    expect(projectSettlementPlan(snap).allSettled).toBe(false);
+  });
+
   it('preserves the `forced` flag on isolated-payment txns', () => {
     const snap = baseSnap();
     snap.payments = [
