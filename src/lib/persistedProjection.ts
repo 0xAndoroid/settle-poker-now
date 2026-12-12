@@ -16,6 +16,12 @@ export interface PersistedLedgerAdjustment {
   amountCents: number;
 }
 
+interface PersistedSettlementPlan extends SettlementPlan {
+  pendingPlayerIds: ReadonlySet<string>;
+  settledCount: number;
+  allSettled: boolean;
+}
+
 export interface PersistedSnapshotProjection {
   /** Ledger rows shown in the finalized view. Live games may carry adjusted nets. */
   originalRows: LedgerRow[];
@@ -31,7 +37,7 @@ export interface PersistedSnapshotProjection {
    */
   balances: EffectiveBalance[];
   proportionalAdjustments: PersistedLedgerAdjustment[];
-  plan: SettlementPlan;
+  plan: PersistedSettlementPlan;
 }
 
 /**
@@ -77,6 +83,24 @@ export function projectPersistedSnapshot(snap: PersistedGameSnapshot): Persisted
     effectiveNetCents: p.netCents,
   }));
 
+  const proportionalAdjustments = snap.players
+    .map((p) => ({
+      playerId: p.playerId,
+      amountCents: p.netCents - originalNetCents(p),
+    }))
+    .filter((adj) => adj.amountCents !== 0);
+
+  const projected = projectBalances(snap);
+  return {
+    originalRows,
+    originalBalances,
+    balances: projected.balances,
+    proportionalAdjustments,
+    plan: projectSettlementPlan(snap, projected),
+  };
+}
+
+function projectBalances(snap: PersistedGameSnapshot) {
   const canonical = buildCanonicalMap(snap.aliases);
   const balances: EffectiveBalance[] = snap.players
     .filter((p) => canonicalOf(p.playerId, canonical) === p.playerId)
@@ -107,23 +131,13 @@ export function projectPersistedSnapshot(snap: PersistedGameSnapshot): Persisted
     to.effectiveNetCents -= adj.amountCents;
   }
 
-  const proportionalAdjustments = snap.players
-    .map((p) => ({
-      playerId: p.playerId,
-      amountCents: p.netCents - originalNetCents(p),
-    }))
-    .filter((adj) => adj.amountCents !== 0);
-
-  return {
-    originalRows,
-    originalBalances,
-    balances,
-    proportionalAdjustments,
-    plan: projectSettlementPlan(snap),
-  };
+  return { canonical, balances };
 }
 
-export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPlan {
+export function projectSettlementPlan(
+  snap: PersistedGameSnapshot,
+  { canonical, balances } = projectBalances(snap)
+): PersistedSettlementPlan {
   const txns: SettlementTxn[] = snap.payments.map((p) => ({
     fromId: p.fromPlayerId,
     toId: p.toPlayerId,
@@ -131,8 +145,25 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
     forced: p.forced,
   }));
 
-  const { rules } = collapseIsolations(snap.isolations, buildCanonicalMap(snap.aliases));
+  const { rules } = collapseIsolations(snap.isolations, canonical);
   const cyclePlayerIds = findIsolationCycles(rules);
+
+  // Completed legs still allocate money. Opposite shortfalls cannot cancel across players.
+  const remaining = new Map(balances.map((b) => [b.playerId, b.effectiveNetCents]));
+  for (const txn of txns) {
+    const from = canonicalOf(txn.fromId, canonical);
+    const to = canonicalOf(txn.toId, canonical);
+    remaining.set(from, (remaining.get(from) ?? 0) + txn.amountCents);
+    remaining.set(to, (remaining.get(to) ?? 0) - txn.amountCents);
+  }
+  const pendingPlayerIds = new Set(cyclePlayerIds);
+  let residueCents = 0;
+  for (const [id, cents] of remaining) {
+    if (cents !== 0) pendingPlayerIds.add(id);
+    residueCents += Math.abs(cents);
+  }
+  const isFullyBalanced = pendingPlayerIds.size === 0;
+  const settledCount = snap.payments.filter((p) => p.completedAt !== null).length;
 
   const nonZeroPlayers = snap.players.filter((p) => p.netCents !== 0).length;
   const algorithm: SettlementAlgorithm =
@@ -140,8 +171,11 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
 
   return {
     txns,
-    isFullyBalanced: cyclePlayerIds.length === 0,
-    residueCents: 0,
+    pendingPlayerIds,
+    settledCount,
+    allSettled: isFullyBalanced && txns.length > 0 && settledCount === txns.length,
+    isFullyBalanced,
+    residueCents,
     cyclePlayerIds,
     appliedIsolations: rules,
     algorithm,

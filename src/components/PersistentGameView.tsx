@@ -101,21 +101,20 @@ export function PersistentGameView({
       onTickerChange(undefined);
       return;
     }
-    const settled = state.game.payments.filter((p) => p.completedAt !== null).length;
+    const { isFullyBalanced, allSettled, settledCount } = projection.plan;
     const totalMoved = state.game.payments.reduce((acc, p) => acc + p.amountCents, 0);
     const ticker: TickerItem[] = [
       { label: 'players', value: String(state.game.players.length) },
-      {
-        label: 'settled',
-        value: `${settled}/${state.game.payments.length}`,
-        tone: 'gain',
-      },
-      { label: 'total', value: formatDollars(totalMoved) },
+      isFullyBalanced
+        ? { label: 'settled', value: `${settledCount}/${state.game.payments.length}`, tone: 'gain' }
+        : { label: 'plan', value: 'pending' },
+      { label: isFullyBalanced ? 'total' : 'listed', value: formatDollars(totalMoved) },
     ];
     onTickerChange(ticker);
     if (typeof document !== 'undefined') {
-      document.title =
-        settled === state.game.payments.length && state.game.payments.length > 0
+      document.title = !isFullyBalanced
+        ? `Settlement pending · ${state.game.players.length} players`
+        : allSettled
           ? `Settled · ${state.game.players.length} players · ${formatDollars(totalMoved, {
               fixedDecimals: false,
             })} moved`

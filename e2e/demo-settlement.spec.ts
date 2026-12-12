@@ -72,3 +72,32 @@ test('a merge keeps the inherited rail and lets the merged player clear a privat
   await expect(payments).toHaveCount(2);
   await expect(payments.filter({ hasText: /isolated/ })).toHaveCount(0);
 });
+
+test('an incomplete plan stays pending for the game and only the affected players', async ({ page }) => {
+  const game = {
+    game: { id: 'fixture1', pokernowGameId: 'fixture', sourceUnit: 'cents', unitProvenance: 'header',
+      startedAt: 0, endedAt: 0, createdAt: 0, updatedAt: 1, finalizedAt: null, finalizedBy: null, note: null },
+    players: Object.entries({ a: 6000, x: 4000, b: -1000, c: -10_000, d: 1000 })
+      .map(([playerId, netCents]) => ({ playerId, nickname: playerId, netCents })),
+    aliases: [{ playerId: 'x', aliasToPlayerId: 'a', createdAt: 0, createdBy: null }],
+    isolations: [
+      { playerId: 'a', counterpartId: 'b', createdAt: 0 },
+      { playerId: 'b', counterpartId: 'x', createdAt: 0 },
+    ],
+    payments: [{ id: 'p1', fromPlayerId: 'c', toPlayerId: 'd', amountCents: 1000, position: 0,
+      forced: false, completedAt: 1, completedBy: null }],
+    adjustments: [], audit: [], paymentMethods: [],
+  };
+  await page.route('**/api/games/fixture1', (route) => route.fulfill({ json: { game } }));
+  await page.goto('/');
+  const panel = page.getByRole('region', { name: /^payments/ });
+  for (const [id, status] of [['c', 'settlement pending'], ['d', "you're all settled"]] as const) {
+    await page.evaluate((playerId) => {
+      localStorage.setItem('spn-identity:fixture1', JSON.stringify({ playerId, nickname: playerId }));
+    }, id);
+    await page.goto('/g/fixture1');
+    await expect(panel).toContainText(`you are ${id} · ${status}`);
+    await expect(page).toHaveTitle(/^Settlement pending/);
+    await expect(panel).not.toContainText('1/1 settled');
+  }
+});

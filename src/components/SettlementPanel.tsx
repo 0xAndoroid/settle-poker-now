@@ -14,7 +14,7 @@ export interface PaymentCompletion {
 }
 
 interface SettlementPanelProps {
-  plan: SettlementPlan;
+  plan: SettlementPlan & { pendingPlayerIds?: ReadonlySet<string> };
   balances: EffectiveBalance[];
   /**
    * Server-side payment ids, parallel to `plan.txns`. Required when
@@ -81,6 +81,7 @@ export function SettlementPanel({
   const preferenceSplitFailed = preferenceStatus.reason === 'unbalanced';
 
   const persistent = !!paymentIds && !!completionByPaymentId;
+  const incomplete = persistent && !plan.isFullyBalanced;
   let settledCount = 0;
   let outstandingCount = plan.txns.length;
   if (persistent) {
@@ -136,7 +137,9 @@ export function SettlementPanel({
         }`
       );
     }
-    if (plan.cyclePlayerIds.includes(currentPlayerId)) parts.push('settlement pending');
+    if (plan.pendingPlayerIds?.has(currentPlayerId) ?? plan.cyclePlayerIds.includes(currentPlayerId)) {
+      parts.push('settlement pending');
+    }
     identitySummary =
       parts.length > 0 ? parts.join(' · ') : involved ? "you're all settled" : "you're even";
   }
@@ -147,11 +150,13 @@ export function SettlementPanel({
         <span id="settlement-heading" className="ticker-label-strong min-w-0">
           payments
           <span className="text-fg-mute font-normal ml-2 tabular-nums">
-            {plan.txns.length === 0
-              ? '· none'
-              : persistent
-                ? `· ${settledCount}/${plan.txns.length} settled`
-                : `· ${plan.txns.length} txn${plan.txns.length === 1 ? '' : 's'}`}
+            {incomplete
+              ? '· pending'
+              : plan.txns.length === 0
+                ? '· none'
+                : persistent
+                  ? `· ${settledCount}/${plan.txns.length} settled`
+                  : `· ${plan.txns.length} txn${plan.txns.length === 1 ? '' : 's'}`}
           </span>
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -227,7 +232,7 @@ export function SettlementPanel({
 
       {onEditPaymentDetails && identityNickname && (
         <div className="pl-4 pr-2 py-1.5 flex items-center justify-between gap-3 border-b border-line bg-fill-1">
-          <span className="text-[12.5px] text-fg-dim min-w-0 truncate">
+          <span className={`text-[12.5px] text-fg-dim min-w-0 ${incomplete ? 'break-words' : 'truncate'}`}>
             you are <span className="font-semibold text-fg">{identityNickname}</span>
             {identitySummary && (
               <>
@@ -287,9 +292,9 @@ export function SettlementPanel({
       {plan.txns.length === 0 ? (
         <div className="px-6 py-10 text-center">
           <p className="font-sans text-[19px] font-[700] text-fg tracking-[-0.02em]">
-            {hasCycle ? '— pending —' : 'Already settled.'}
+            {hasCycle || incomplete ? '— pending —' : 'Already settled.'}
           </p>
-          {!hasCycle && (
+          {!hasCycle && !incomplete && (
             <p className="text-[12px] text-fg-mute mt-2">
               No payments necessary. Everybody&apos;s even.
             </p>
@@ -334,7 +339,7 @@ export function SettlementPanel({
       {plan.txns.length > 0 && (
         <div className="border-t border-line bg-fill-1 px-4 py-2.5 flex items-baseline justify-between gap-3">
           <span className="ticker-label-strong tabular-nums">
-            {persistent ? `outstanding · ${outstandingCount}` : 'total'}
+            {persistent ? `${incomplete ? 'unpaid on list' : 'outstanding'} · ${outstandingCount}` : 'total'}
           </span>
           {persistent ? (
             <span className="num font-bold text-[15px] text-fg">

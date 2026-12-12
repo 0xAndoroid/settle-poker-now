@@ -23,6 +23,7 @@
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
 import resvgWasm from '../../node_modules/@resvg/resvg-wasm/index_bg.wasm';
 import { formatDollars } from '../../src/lib/money';
+import { projectSettlementPlan } from '../../src/lib/persistedProjection';
 import { orderPaymentsBySenderTotal } from '../../src/lib/paymentOrdering';
 import { loadGame, type DbGameSnapshot, type DbPayment } from '../lib/db';
 import { CORS_HEADERS, errorResponse } from '../lib/responses';
@@ -210,17 +211,20 @@ function renderSvg(snap: DbGameSnapshot): string {
       ? `<text x="${W / 2}" y="${H - 64}" font-family="JetBrains Mono" font-size="20" font-weight="600" fill="#8d8e93" text-anchor="middle">+${overflow} more payment${overflow === 1 ? '' : 's'}</text>`
       : '';
 
-  const emptyMessage =
+  const { isFullyBalanced } = projectSettlementPlan(snap);
+  const statusMessage =
     visiblePayments.length === 0
-      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#8d8e93" text-anchor="middle" letter-spacing="6">already settled.</text>`
-      : '';
+      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#8d8e93" text-anchor="middle" letter-spacing="6">${isFullyBalanced ? 'already settled.' : 'settlement pending.'}</text>`
+      : isFullyBalanced
+        ? ''
+        : `<text x="36" y="${H - 28}" font-family="JetBrains Mono" font-size="20" fill="#8d8e93">settlement pending.</text>`;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <rect width="${W}" height="${H}" fill="#000000" />
   ${rowsSvg}
   ${overflowText}
-  ${emptyMessage}
+  ${statusMessage}
   <text x="${W - 36}" y="${H - 28}" font-family="JetBrains Mono" font-size="16" font-weight="500" fill="#ffffff" fill-opacity="0.32" text-anchor="end" letter-spacing="1">settle.andrew.ee</text>
 </svg>`;
 }

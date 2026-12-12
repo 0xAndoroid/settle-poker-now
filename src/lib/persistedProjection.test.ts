@@ -112,6 +112,19 @@ describe('projectSettlementPlan', () => {
     });
   });
 
+  it('does not cancel opposite unallocated balances when all listed payments are paid', () => {
+    const snap = baseSnap();
+    snap.payments[0]!.completedAt = 1;
+    snap.payments[0]!.amountCents = 1000;
+    const short = projectSettlementPlan(snap);
+    expect(short.pendingPlayerIds).toEqual(new Set(['a', 'b']));
+    expect(short.isFullyBalanced).toBe(false);
+    expect(short.allSettled).toBe(false);
+
+    snap.payments[0]!.amountCents = 5000;
+    expect(projectSettlementPlan(snap).allSettled).toBe(true);
+  });
+
   it('preserves the `forced` flag on isolated-payment txns', () => {
     const snap = baseSnap();
     snap.payments = [
@@ -206,6 +219,20 @@ describe('projectPersistedSnapshot', () => {
     const projection = projectPersistedSnapshot(snap);
     expect(projection.balances.find((b) => b.playerId === 'a')?.effectiveNetCents).toBe(-4000);
     expect(projection.balances.find((b) => b.playerId === 'b')?.effectiveNetCents).toBe(4000);
+  });
+
+  it('counts both sides of a paid relay against the merged net after a prior payment', () => {
+    const snap = baseSnap();
+    snap.players.push({ playerId: 'c', nickname: 'C', netCents: 0 });
+    snap.adjustments.push({
+      id: 'adj1', fromPlayerId: 'a2', toPlayerId: 'b', amountCents: 1000, createdBy: null, createdAt: 0,
+    });
+    const leg = { ...snap.payments[0]!, amountCents: 4000, completedAt: 1 };
+    snap.payments = [{ ...leg, toPlayerId: 'c' }, { ...leg, id: 'p2', position: 1, fromPlayerId: 'c' }];
+    expect(projectPersistedSnapshot(snap).plan.allSettled).toBe(true);
+
+    snap.payments[1]!.completedAt = null;
+    expect(projectPersistedSnapshot(snap).plan).toMatchObject({ isFullyBalanced: true, allSettled: false });
   });
 
   it('reports proportional live ledger adjustments from persisted net versus raw net', () => {

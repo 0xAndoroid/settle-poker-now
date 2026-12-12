@@ -12,6 +12,7 @@
  *    game's settlement. Anything else → fall through to default routing.
  */
 
+import { projectSettlementPlan } from '../src/lib/persistedProjection';
 import { loadGame, type DbGameSnapshot } from './lib/db';
 import { recordUncaughtErrors } from './lib/error-log';
 
@@ -76,23 +77,24 @@ function buildMeta(
     };
   }
   const { game, players, payments } = snapshot;
-  const settled = payments.filter((p) => p.completedAt !== null).length;
-  const outstanding = payments.length - settled;
+  const { isFullyBalanced, allSettled, settledCount } = projectSettlementPlan(snapshot);
   const total = payments.reduce((acc, p) => acc + p.amountCents, 0);
   const totalUsd = `$${(total / 100).toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   })}`;
 
-  const title =
-    outstanding === 0 && payments.length > 0
+  const title = !isFullyBalanced
+    ? `Settlement pending · ${players.length} players`
+    : allSettled
       ? `Settled · ${players.length} players · ${totalUsd} moved`
       : `Settlement · ${players.length} players · ${payments.length} payments`;
 
-  const description =
-    outstanding === 0 && payments.length > 0
+  const description = !isFullyBalanced
+    ? 'Settlement pending. The payment plan is incomplete.'
+    : allSettled
       ? `All settled. ${totalUsd} moved across ${players.length} players. settle.andrew.ee`
-      : `${settled}/${payments.length} payments settled · ${totalUsd} moved · settle.andrew.ee`;
+      : `${settledCount}/${payments.length} payments settled · ${totalUsd} moved · settle.andrew.ee`;
 
   // Cache-bust the OG image whenever the snapshot changes so unfurl
   // crawlers always see a fresh render after a payment is marked.
