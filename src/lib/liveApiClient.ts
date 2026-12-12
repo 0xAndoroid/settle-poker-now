@@ -1,9 +1,9 @@
 import { ApiError, readErrorBody } from './apiClient';
 import type {
-  IsolationRule,
+  LiveSettlementChoice,
   LedgerBalancing,
   LiveChipCheckpointType,
-  LiveEntryType,
+  LiveEntryInput,
   LiveGameSnapshot,
   LivePaymentMethod,
   LivePlayerStatus,
@@ -99,21 +99,11 @@ export type LiveOutboxRequest =
       playerId: string;
       body: { name?: string; status?: LivePlayerStatus; isHost?: boolean };
     }
-  | {
-      kind: 'add_entry';
-      body: {
-        playerId: string;
-        entryType: LiveEntryType;
-        amountCents: number;
-        toPlayerId?: string | null;
-        paymentMethod?: LivePaymentMethod | null;
-        isFinal?: boolean;
-        note?: string | null;
-      };
-    }
+  | { kind: 'add_entry'; body: LiveEntryInput }
   | {
       kind: 'busted_paid_host';
       body: {
+        finalBuyInId?: string | null;
         playerId: string;
         amountCents: number;
         toPlayerId?: string | null;
@@ -211,13 +201,10 @@ export async function sendLiveOutboxRequest(
 }
 
 export async function finalizeLiveGameRemote(
-  args: {
+  args: Partial<LiveSettlementChoice> & {
     gameId: string;
     clientEventId: string;
     actorLabel: string | null;
-    force?: boolean;
-    roundToDollars?: boolean;
-    isolations?: ReadonlyArray<IsolationRule>;
   },
   signal?: AbortSignal
 ): Promise<{ game: PersistedGameSnapshot; redirectPath: string }> {
@@ -231,12 +218,11 @@ export async function finalizeLiveGameRemote(
     body: JSON.stringify({
       clientEventId: args.clientEventId,
       actorLabel: args.actorLabel,
-      force: args.force === true,
-      roundToDollars: args.roundToDollars !== false,
-      isolations: (args.isolations ?? []).map((rule) => ({
-        playerId: rule.playerId,
-        counterpartId: rule.counterpartId,
-      })),
+      force: args.force,
+      expectedVersion: args.expectedVersion,
+      confirmedPayments: args.confirmedPayments,
+      roundToDollars: args.roundToDollars,
+      isolations: args.isolations,
     }),
   });
   if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));

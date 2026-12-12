@@ -12,7 +12,9 @@ import {
   OPTIONS_NO_CONTENT,
   errorResponse,
   jsonResponse,
+  mapMutationError,
   readActorLabel,
+  readJsonBody,
 } from '../../../lib/responses';
 
 interface Env {
@@ -26,12 +28,29 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   const gameId = (ctx.params.id as string).trim();
   if (!gameId) return errorResponse(400, 'Missing game id.');
 
+  let confirmedPayments: unknown;
+  if (ctx.request.body) {
+    const parsed = await readJsonBody<{ confirmedPayments?: unknown }>(ctx.request);
+    if (!parsed.ok) return parsed.response;
+    if (!parsed.body || typeof parsed.body !== 'object' || Array.isArray(parsed.body)) {
+      return errorResponse(400, 'Expected a finalization request.');
+    }
+    confirmedPayments = parsed.body.confirmedPayments;
+  }
   const game = await loadGameRow(ctx.env.DB, gameId);
   if (!game) return errorResponse(404, `No game with id "${gameId}".`);
 
-  const updated = await finalizeGame(ctx.env.DB, {
-    gameId,
-    actorLabel: readActorLabel(ctx.request),
-  });
-  return jsonResponse({ game: updated }, { status: 200 });
+  try {
+    const updated = await finalizeGame(ctx.env.DB, {
+      gameId,
+      confirmedPayments,
+      actorLabel: readActorLabel(ctx.request),
+      expectedUpdatedAt: Number(ctx.request.headers.get('X-Game-Updated-At') ?? game.updatedAt),
+    });
+    return jsonResponse({ game: updated }, { status: 200 });
+  } catch (err) {
+    const mapped = mapMutationError(err);
+    if (mapped) return mapped;
+    throw err;
+  }
 };

@@ -134,10 +134,57 @@ describe('activeLivePlayers', () => {
 });
 
 describe('sendLossToHostOffer', () => {
+  it('uses exact losses during play and the selected row and credit rounding after play', () => {
+    const entries = [
+      entry('e1', 'host', 'buy_in', 10_000),
+      entry('e2', 'kevin', 'buy_in', 10_025),
+      entry('e3', 'kevin', 'cash_out', 0, { isFinal: true }),
+      entry('e4', 'kevin', 'prior_payment', 4_050, { toPlayerId: 'host' }),
+      entry('e5', 'kevin', 'prior_payment', 5_950, { toPlayerId: 'host' }),
+    ];
+    const open = snapshot({ players: [host, kevin], entries });
+    expect(sendLossToHostOffer(open, summaryOf(open, 'kevin'))?.amountCents).toBe(25);
+    const closed = snapshot({
+      players: [host, kevin],
+      entries: [...entries, entry('e6', 'host', 'cash_out', 20_025, { isFinal: true })],
+    });
+    const guest = summaryOf(closed, 'kevin');
+    expect(sendLossToHostOffer(closed, guest)).toBeNull();
+    expect(sendLossToHostOffer(closed, guest, false)?.amountCents).toBe(25);
+  });
+
+  it('does not ask a creditor to pay after a correction and prior payment', () => {
+    const snap = snapshot({
+      players: [host, kevin],
+      entries: [
+        entry('e1', 'host', 'buy_in', 10_000),
+        entry('e2', 'kevin', 'buy_in', 10_000),
+        entry('e3', 'kevin', 'cash_out', 0, { isFinal: true }),
+        entry('e4', 'kevin', 'prior_payment', 8_000, { toPlayerId: 'host' }),
+        entry('e5', 'host', 'cash_out', 16_000, { isFinal: true }),
+      ],
+    });
+    snap.game.ledgerBalancing = { method: 'player', playerId: 'kevin' };
+    expect(sendLossToHostOffer(snap, summaryOf(snap, 'kevin'))).toBeNull();
+  });
+
+  it('uses the corrected ledger even when the host never played', () => {
+    const snap = snapshot({
+      players: [host, kevin],
+      entries: [
+        entry('e1', 'kevin', 'buy_in', 10_000),
+        entry('e2', 'kevin', 'cash_out', 0, { isFinal: true }),
+        entry('e3', 'kevin', 'prior_payment', 8_000, { toPlayerId: 'host' }),
+      ],
+    });
+    expect(sendLossToHostOffer(snap, summaryOf(snap, 'kevin'))).toBeNull();
+  });
+
   it('offers the full net loss after a final cashout', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true }),
       ],
@@ -153,6 +200,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 0, { isFinal: true }),
       ],
@@ -164,6 +212,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true }),
         entry('e3', 'kevin', 'prior_payment', 6_000, { toPlayerId: 'host' }),
@@ -176,6 +225,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true }),
         entry('e3', 'kevin', 'prior_payment', 6_000, { toPlayerId: 'host', voidedAt: now }),
@@ -275,6 +325,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true }),
         entry('e3', 'kevin', 'prior_payment', 9_000, { toPlayerId: 'host' }),
@@ -303,6 +354,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [player('host', 'Andrew'), kevin, maya],
       entries: [
+        entry('e0', 'maya', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true }),
       ],
@@ -317,6 +369,7 @@ describe('sendLossToHostOffer', () => {
     const exHostLosing = snapshot({
       players: [player('host', 'Andrew'), kevin, maya],
       entries: [
+        entry('e0', 'maya', 'buy_in', 10_000),
         entry('e1', 'host', 'buy_in', 10_000),
         entry('e2', 'host', 'cash_out', 0, { isFinal: true }),
       ],
@@ -331,6 +384,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 11_000, { isFinal: true }),
         entry('e3', 'host', 'prior_payment', 5_000, { toPlayerId: 'kevin' }),
@@ -343,6 +397,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 3_000),
         entry('e3', 'kevin', 'cash_out', 1_000, { isFinal: true }),
@@ -355,6 +410,7 @@ describe('sendLossToHostOffer', () => {
     const snap = snapshot({
       players: [host, kevin],
       entries: [
+        entry('e0', 'host', 'buy_in', 10_000),
         entry('e1', 'kevin', 'buy_in', 10_000),
         entry('e2', 'kevin', 'cash_out', 4_000, { isFinal: true, voidedAt: now + 10 }),
         entry('e3', 'kevin', 'prior_payment', 6_000, { toPlayerId: 'host' }),

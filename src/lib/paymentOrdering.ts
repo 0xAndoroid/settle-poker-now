@@ -1,3 +1,5 @@
+import { compareIds } from './id';
+
 export interface PaymentLike {
   fromId: string;
   toId: string;
@@ -33,13 +35,13 @@ export function orderPaymentsBySenderTotal<T extends PaymentLike>(
       const bySenderTotal = bTotal - aTotal;
       if (bySenderTotal !== 0) return bySenderTotal;
 
-      const bySenderId = a.payment.fromId.localeCompare(b.payment.fromId);
+      const bySenderId = compareIds(a.payment.fromId, b.payment.fromId);
       if (bySenderId !== 0) return bySenderId;
 
       const byAmount = b.payment.amountCents - a.payment.amountCents;
       if (byAmount !== 0) return byAmount;
 
-      const byRecipientId = a.payment.toId.localeCompare(b.payment.toId);
+      const byRecipientId = compareIds(a.payment.toId, b.payment.toId);
       if (byRecipientId !== 0) return byRecipientId;
 
       return a.originalIndex - b.originalIndex;

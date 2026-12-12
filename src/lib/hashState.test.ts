@@ -55,6 +55,7 @@ describe('hashState', () => {
         { playerId: 'kevin', rail: 'zelle' },
       ],
       unitOverride: 'dollars',
+      roundToDollars: false,
       ledgerBalancing: { method: 'player', playerId: 'kevin' },
     };
     const encoded = encodeHash(state);

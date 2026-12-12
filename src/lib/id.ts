@@ -1,3 +1,6 @@
+export function compareIds(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 export function newId(prefix = ''): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

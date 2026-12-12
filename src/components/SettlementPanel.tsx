@@ -136,6 +136,7 @@ export function SettlementPanel({
         }`
       );
     }
+    if (plan.cyclePlayerIds.includes(currentPlayerId)) parts.push('settlement pending');
     identitySummary =
       parts.length > 0 ? parts.join(' · ') : involved ? "you're all settled" : "you're even";
   }
@@ -260,6 +261,12 @@ export function SettlementPanel({
             “private rules” to settle these players.
           </p>
         </div>
+      )}
+
+      {preferenceStatus.isolationConflict && (
+        <p className="px-4 py-3 text-[12.5px] text-warn">
+          A private rule requires a payment between players who share no payment method.
+        </p>
       )}
 
       {preferenceSplitFailed && (

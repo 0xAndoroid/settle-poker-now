@@ -6,26 +6,26 @@ import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { validateLiveFinalization } from '@/lib/liveProjection';
 import { DEFAULT_LEDGER_BALANCING, formatImbalanceConfirmation } from '@/lib/ledgerBalancing';
 import { formatDollars } from '@/lib/money';
-import { computePlan } from '@/lib/settle';
+import { canonicalPayments, computePlan } from '@/lib/settle';
 import { cn } from '@/lib/cn';
-import type { IsolationRule, LedgerBalancing, LiveFinalizationCheck, LiveGameSnapshot } from '@/lib/types';
+import type { IsolationRule, LedgerBalancing, LiveFinalizationCheck, LiveGameSnapshot, LiveSettlementChoice } from '@/lib/types';
 
 interface LiveFinalizePanelProps {
   snapshot: LiveGameSnapshot;
+  roundToDollars: boolean;
+  onRoundingChange: (enabled: boolean) => void;
   pendingCount: number;
   finalizing: boolean;
   isolations: IsolationRule[];
   confirm: ConfirmFn;
   onLedgerBalancingChange: (value: LedgerBalancing) => Promise<void>;
-  onFinalize: (
-    force: boolean,
-    isolations: IsolationRule[],
-    roundToDollars: boolean
-  ) => Promise<void>;
+  onFinalize: (choice: LiveSettlementChoice) => Promise<void>;
 }
 
 export function LiveFinalizePanel({
   snapshot,
+  roundToDollars,
+  onRoundingChange,
   pendingCount,
   finalizing,
   isolations,
@@ -34,7 +34,6 @@ export function LiveFinalizePanel({
   onFinalize,
 }: LiveFinalizePanelProps) {
   const [force, setForce] = useState(false);
-  const [roundToDollars, setRoundToDollars] = useState(true);
   const validation = useMemo(
     () => validateLiveFinalization(snapshot, { pendingCount, force, roundToDollars }),
     [force, pendingCount, roundToDollars, snapshot]
@@ -44,26 +43,24 @@ export function LiveFinalizePanel({
     const rawRows = validation.rawRows;
     const adjustments = validation.adjustments;
     const validIds = new Set(rows.map((row) => row.playerId));
-    const validIsolations = isolations.filter(
-      (rule) =>
-        validIds.has(rule.playerId) &&
-        validIds.has(rule.counterpartId) &&
-        rule.playerId !== rule.counterpartId
+    const missingRule = isolations.some((rule) =>
+      !validIds.has(rule.playerId) || !validIds.has(rule.counterpartId) || rule.playerId === rule.counterpartId
     );
-    const { balances, plan } = computePlan(rows, adjustments, validIsolations);
+    const { balances, plan } = computePlan(rows, adjustments, isolations);
     const rawNetByPlayer = new Map(rawRows.map((row) => [row.playerId, row.netCents]));
     const displayBalances = balances.map((balance) => ({
       ...balance,
       originalNetCents: rawNetByPlayer.get(balance.playerId) ?? balance.originalNetCents,
     }));
-    return { rows, balances: displayBalances, isolations: validIsolations, plan };
+    return { rows, balances: displayBalances, missingRule, plan };
   }, [isolations, validation]);
 
   const chipCheck = validation.checks.find((check) => check.key === 'chip_bank');
   const canForceChip = chipCheck && !chipCheck.ok;
   const hasIsolationCycle = preview.plan.cyclePlayerIds.length > 0;
   const blockedCount = validation.checks.filter((check) => check.blocking && !check.ok).length;
-  const canFinalize = !finalizing && validation.ok && !hasIsolationCycle;
+  const { missingRule } = preview;
+  const canFinalize = !finalizing && validation.ok && !hasIsolationCycle && !missingRule;
   const imbalanceMessage = formatImbalanceConfirmation(
     validation.rawRows.reduce((acc, row) => acc + row.netCents, 0),
     snapshot.game.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING,
@@ -89,7 +86,13 @@ export function LiveFinalizePanel({
       });
       if (!confirmed) return;
     }
-    void onFinalize(force, preview.isolations, roundToDollars);
+    void onFinalize({
+      expectedVersion: snapshot.game.version,
+      confirmedPayments: canonicalPayments(preview.plan.txns),
+      force,
+      isolations,
+      roundToDollars,
+    });
   };
 
   return (
@@ -109,7 +112,9 @@ export function LiveFinalizePanel({
             <span className="pill pill-warn">
               {hasIsolationCycle
                 ? 'cycle'
-                : `${blockedCount} check${blockedCount === 1 ? '' : 's'} to fix`}
+                : missingRule
+                  ? 'check isolation rules'
+                  : `${blockedCount} check${blockedCount === 1 ? '' : 's'} to fix`}
             </span>
           )}
         </div>
@@ -126,7 +131,9 @@ export function LiveFinalizePanel({
           <p className="mt-2 text-[11.5px] text-fg-mute leading-snug text-center">
             {canFinalize
               ? 'locks the ledger and mints the shareable payment list'
-              : 'clears once every check below passes'}
+              : missingRule
+                ? 'Both players in each isolation rule must be in the final ledger.'
+                : 'clears once every check below passes'}
           </p>
         </div>
         <div className="divide-y divide-line">
@@ -165,7 +172,7 @@ export function LiveFinalizePanel({
           <SettlementPanel
             plan={preview.plan}
             balances={preview.balances}
-            rounding={{ enabled: roundToDollars, onChange: setRoundToDollars }}
+            rounding={{ enabled: roundToDollars, onChange: onRoundingChange }}
           />
         </>
       )}

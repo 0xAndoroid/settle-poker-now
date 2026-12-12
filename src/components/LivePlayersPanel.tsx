@@ -1,40 +1,40 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { EmptyPanelMessage, FormError } from './FormControls';
 import { LiveEntrySheet, type LiveEntryMode } from './LiveEntrySheet';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { cn } from '@/lib/cn';
+import { latestBuyInId } from '@/lib/liveProjection';
 import { errorMessage } from '@/lib/errors';
-import { hasLivePlayerNameConflict, sendLossToHostOffer, type SendLossToHostOffer } from '@/lib/livePlayers';
+import { hasLivePlayerNameConflict, matchesLossOffer, sendLossToHostOffer, type SendLossToHostOffer } from '@/lib/livePlayers';
 import { formatDollars, formatNet } from '@/lib/money';
-import type { LiveEntry, LiveGameSnapshot, LivePlayerStatus, LivePlayerSummary } from '@/lib/types';
+import type { LiveEntry, LiveEntryInput, LiveGameSnapshot, LivePlayerStatus, LivePlayerSummary } from '@/lib/types';
 
 interface LivePlayersPanelProps {
   snapshot: LiveGameSnapshot;
+  roundToDollars: boolean;
+  onError: (message: string) => void;
   confirm: ConfirmFn;
   onAddPlayer: (name: string, isHost?: boolean) => Promise<void>;
   onUpdatePlayer: (
     playerId: string,
     patch: { name?: string; status?: LivePlayerStatus; isHost?: boolean }
   ) => Promise<void>;
-  onAddEntry: (body: {
-    playerId: string;
-    entryType: 'buy_in' | 'cash_out' | 'prior_payment';
-    amountCents: number;
-    toPlayerId?: string | null;
-    isFinal?: boolean;
-    note?: string | null;
-  }) => Promise<void>;
+  onAddEntry: (body: LiveEntryInput) => Promise<void>;
   onVoidEntry: (entryId: string, reason?: string | null) => Promise<void>;
 }
 
 export function LivePlayersPanel({
   snapshot,
+  roundToDollars,
+  onError,
   confirm,
   onAddPlayer,
   onUpdatePlayer,
   onAddEntry,
   onVoidEntry,
 }: LivePlayersPanelProps) {
+  const latest = useRef({ snapshot, roundToDollars });
+  latest.current = { snapshot, roundToDollars };
   const [name, setName] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -43,10 +43,15 @@ export function LivePlayersPanel({
   const [renaming, setRenaming] = useState(false);
   const [sheet, setSheet] = useState<{
     mode: LiveEntryMode;
+    finalBuyInId?: string | null;
     playerId: string;
   } | null>(null);
   const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
   const [sendingLossPlayerId, setSendingLossPlayerId] = useState<string | null>(null);
+
+  const openCashout = (playerId: string) => setSheet({
+    mode: 'cash_out', playerId, finalBuyInId: latestBuyInId(snapshot.entries, playerId),
+  });
 
   const host = snapshot.players.find((player) => player.playerId === snapshot.game.hostPlayerId);
   const duplicateName = name.trim().length > 0 && hasLivePlayerNameConflict(snapshot, name);
@@ -104,6 +109,14 @@ export function LivePlayersPanel({
   };
 
   const sendLossToHost = async (summary: LivePlayerSummary, offer: SendLossToHostOffer) => {
+    const entry: LiveEntryInput = {
+      playerId: summary.playerId,
+      entryType: 'prior_payment',
+      amountCents: offer.amountCents,
+      toPlayerId: offer.hostPlayerId,
+      lossOffer: { gameId: snapshot.game.id, expectedVersion: snapshot.game.version, roundToDollars },
+      note: 'full loss sent to host',
+    };
     const confirmed = await confirm({
       title: `Send ${summary.name}'s loss to the host?`,
       confirmLabel: 'record payment',
@@ -118,15 +131,14 @@ export function LivePlayersPanel({
       ),
     });
     if (!confirmed) return;
+    if (latest.current.roundToDollars !== roundToDollars ||
+        !matchesLossOffer(latest.current.snapshot, entry)) {
+      onError('The table changed. Review the remaining loss before recording a payment.');
+      return;
+    }
     setSendingLossPlayerId(summary.playerId);
     try {
-      await onAddEntry({
-        playerId: summary.playerId,
-        entryType: 'prior_payment',
-        amountCents: offer.amountCents,
-        toPlayerId: offer.hostPlayerId,
-        note: 'full loss sent to host',
-      });
+      await onAddEntry(entry);
     } finally {
       setSendingLossPlayerId(null);
     }
@@ -228,7 +240,7 @@ export function LivePlayersPanel({
             const lastEntry = findLastEntry(snapshot.entries, summary.playerId);
             const hasFinalCashout = summary.hasFinalCashout;
             const isExpanded = expandedPlayerId === summary.playerId;
-            const lossOffer = sendLossToHostOffer(snapshot, summary);
+            const lossOffer = sendLossToHostOffer(snapshot, summary, roundToDollars);
             const sendingLoss = sendingLossPlayerId === summary.playerId;
             return (
               <div key={summary.playerId} className="border-b border-line last:border-b-0">
@@ -265,7 +277,7 @@ export function LivePlayersPanel({
                         label="out"
                         ariaLabel={`add cashout for ${summary.name}`}
                         disabled={hasFinalCashout}
-                        onClick={() => setSheet({ mode: 'cash_out', playerId: summary.playerId })}
+                        onClick={() => openCashout(summary.playerId)}
                       />
                       <CompactActionButton
                         label="more"
@@ -408,7 +420,7 @@ export function LivePlayersPanel({
                     <ActionButton
                       label="cashout"
                       disabled={hasFinalCashout}
-                      onClick={() => setSheet({ mode: 'cash_out', playerId: summary.playerId })}
+                      onClick={() => openCashout(summary.playerId)}
                     />
                     <ActionButton
                       label="host"
@@ -438,6 +450,7 @@ export function LivePlayersPanel({
                         entryType: sheet.mode,
                         amountCents,
                         isFinal,
+                        finalBuyInId: isFinal ? sheet.finalBuyInId : undefined,
                       });
                     }}
                   />

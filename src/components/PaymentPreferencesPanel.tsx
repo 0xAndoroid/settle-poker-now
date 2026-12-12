@@ -4,7 +4,7 @@ import type { EffectiveBalance, PaymentPreference, PaymentRail } from '@/lib/typ
 interface PaymentPreferencesPanelProps {
   balances: EffectiveBalance[];
   preferences: PaymentPreference[];
-  onChange: (next: PaymentPreference[]) => void;
+  onChange: (playerId: string, rail: PaymentRail | null) => void;
 }
 
 export function PaymentPreferencesPanel({
@@ -24,20 +24,8 @@ export function PaymentPreferencesPanel({
   const zelleCount = sorted.filter(
     (p) => preferenceByPlayer.get(p.playerId) === 'zelle'
   ).length;
-  const visiblePlayerIds = new Set(sorted.map((p) => p.playerId));
-
   const setPreference = (playerId: string, rail: PaymentRail) => {
-    const current = preferenceByPlayer.get(playerId);
-    const next = preferences.filter(
-      (p) => p.playerId !== playerId && visiblePlayerIds.has(p.playerId)
-    );
-    if (current !== rail) next.push({ playerId, rail });
-    onChange(
-      next.sort(
-        (a, b) =>
-          a.rail.localeCompare(b.rail) || a.playerId.localeCompare(b.playerId)
-      )
-    );
+    onChange(playerId, preferenceByPlayer.get(playerId) === rail ? null : rail);
   };
 
   return (

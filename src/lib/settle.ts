@@ -1,4 +1,4 @@
-
+import { compareIds } from './id';
 import {
   type AliasRule,
   buildCanonicalMap,
@@ -7,8 +7,12 @@ import {
   collapseIsolations,
   collapseRows,
 } from './aliases';
+import { balanceFinalLedgerRows } from './ledgerBalancing';
 import type {
   Adjustment,
+  ConfirmedPayment,
+  PersistedPayment,
+  LedgerBalancing,
   EffectiveBalance,
   IsolationRule,
   LedgerRow,
@@ -16,6 +20,19 @@ import type {
   SettlementPlan,
   SettlementTxn,
 } from './types';
+
+export function canonicalPayments(
+  payments: ReadonlyArray<SettlementTxn | PersistedPayment>
+): ConfirmedPayment[] {
+  return payments.map<ConfirmedPayment>((p) => [
+    'fromId' in p ? p.fromId : p.fromPlayerId,
+    'toId' in p ? p.toId : p.toPlayerId,
+    p.amountCents,
+    p.forced === true,
+  ]).sort((a, b) =>
+    compareIds(a[0], b[0]) || compareIds(a[1], b[1]) || a[2] - b[2] || Number(a[3]) - Number(b[3])
+  );
+}
 
 function emptyPaymentPreferenceStatus(): SettlementPlan['paymentPreferenceStatus'] {
   return {
@@ -27,38 +44,44 @@ function emptyPaymentPreferenceStatus(): SettlementPlan['paymentPreferenceStatus
 }
 
 /**
- * Round ledger nets to whole dollars while preserving the ledger's total.
+ * Round to the ledger's whole-dollar total, or the total already assigned to an alias group.
  *
  * Each row's `netCents` is rounded to the nearest 100 (half away from
  * zero). Because independent rounding can shift the sum, the accumulated
  * remainder — always a whole number of dollars, since target and rounded
  * sums are both multiples of 100 — is folded into the row with the
- * largest |net| (deterministic tie-break by playerId). A balanced ledger
+ * largest |net| first, without crossing zero (ties by playerId). A balanced ledger
  * therefore stays balanced and every value is a whole dollar amount, so
  * every downstream settlement payment is a whole dollar amount too.
  *
  * `buyInCents` / `buyOutCents` are left untouched — they are raw reported
  * figures, not settlement inputs.
  */
-export function roundLedgerRowsToDollars(rows: ReadonlyArray<LedgerRow>): LedgerRow[] {
+export function roundLedgerRowsToDollars(
+  rows: ReadonlyArray<LedgerRow>,
+  targetSum = roundToHundred(rows.reduce((sum, row) => sum + row.netCents, 0))
+): LedgerRow[] {
   const out = rows.map((row) => ({
     ...row,
     netCents: roundToHundred(row.netCents),
   }));
   if (out.length === 0) return out;
 
-  const targetSum = roundToHundred(rows.reduce((acc, row) => acc + row.netCents, 0));
   const roundedSum = out.reduce((acc, row) => acc + row.netCents, 0);
-  const residual = targetSum - roundedSum;
+  let residual = targetSum - roundedSum;
   if (residual !== 0) {
-    const largest = out.reduce((best, row) =>
-      Math.abs(row.netCents) > Math.abs(best.netCents) ||
-      (Math.abs(row.netCents) === Math.abs(best.netCents) &&
-        row.playerId.localeCompare(best.playerId) < 0)
-        ? row
-        : best
+    const order = rows.map((_, i) => i).sort((a, b) =>
+      Math.abs(rows[b]!.netCents) - Math.abs(rows[a]!.netCents) ||
+      compareIds(rows[a]!.playerId, rows[b]!.playerId)
     );
-    largest.netCents += residual;
+    for (const i of order) {
+      const rounded = out[i]!;
+      const crossesZero = Math.sign(rows[i]!.netCents) * (rounded.netCents + residual) < 0;
+      const amount = crossesZero ? -rounded.netCents : residual;
+      rounded.netCents += amount;
+      residual -= amount;
+      if (residual === 0) break;
+    }
   }
   return out;
 }
@@ -76,6 +99,40 @@ export function roundAdjustmentAmountsToDollars<T extends { amountCents: number 
   return adjustments
     .map((adjustment) => ({ ...adjustment, amountCents: roundToHundred(adjustment.amountCents) }))
     .filter((adjustment) => adjustment.amountCents !== 0);
+}
+
+export function prepareImportedLedger(
+  rows: ReadonlyArray<LedgerRow>,
+  canonical: ReadonlyMap<string, string>,
+  balancing: LedgerBalancing,
+  roundToDollars: boolean
+) {
+  const merged = collapseRows(rows, canonical);
+  const choice = balancing.method === 'player'
+    ? { ...balancing, playerId: canonicalOf(balancing.playerId, canonical) }
+    : balancing;
+  const balanced = balanceFinalLedgerRows(merged, choice);
+  const resolved = balanced.rows.reduce((sum, row) => sum + row.netCents, 0) === 0;
+  const round = roundToDollars && resolved;
+  const settled = round ? roundLedgerRowsToDollars(balanced.rows) : balanced.rows;
+  const result = { rows: settled, proportionalAdjustments: balanced.proportionalAdjustments, merged, balancing: choice };
+  if (canonical.size === 0) return result;
+
+  const groups = new Map<string, LedgerRow[]>();
+  for (const row of rows) {
+    const id = canonicalOf(row.playerId, canonical);
+    const group = groups.get(id);
+    if (group) group.push(row);
+    else groups.set(id, [row]);
+  }
+  // Unfolding reads the individual nets. Allocate both stages to the same group totals.
+  const allocated = settled.flatMap((row, i) => {
+    const sources = groups.get(row.playerId)!;
+    if (sources.length === 1) return [row];
+    const corrected = balanceFinalLedgerRows(sources, choice, balanced.rows[i]!.netCents).rows;
+    return round ? roundLedgerRowsToDollars(corrected, row.netCents) : corrected;
+  });
+  return { ...result, rows: allocated };
 }
 
 function roundToHundred(cents: number): number {
@@ -195,7 +252,7 @@ function resolveIsolations(
   for (const [id, deg] of inDegree) {
     if (deg === 0 && parent.has(id)) queue.push(id);
   }
-  queue.sort();
+  queue.sort(compareIds);
 
   const forcedTxns: SettlementTxn[] = [];
   const removed = new Set<string>();
@@ -231,7 +288,7 @@ function resolveIsolations(
     inDegree.set(parentId, parentRemainingChildren);
     if (parentRemainingChildren === 0 && parent.has(parentId)) {
       queue.push(parentId);
-      queue.sort();
+      queue.sort(compareIds);
     }
   }
 
@@ -245,7 +302,7 @@ function resolveIsolations(
   return {
     forcedTxns,
     remaining,
-    cyclePlayerIds: Array.from(cycleIds).sort(),
+    cyclePlayerIds: Array.from(cycleIds).sort(compareIds),
     appliedIsolations: applied,
   };
 }
@@ -319,7 +376,7 @@ function partitionOptimally(balances: EffectiveBalance[]): OptimalPartitionResul
 
   // Sort by playerId for determinism — bit i corresponds to the i-th id
   // in lexicographic order.
-  const sorted = nonZero.sort((a, b) => a.playerId.localeCompare(b.playerId));
+  const sorted = nonZero.sort((a, b) => compareIds(a.playerId, b.playerId));
   const N = sorted.length;
   const FULL = (1 << N) - 1;
   const nets = sorted.map((b) => b.effectiveNetCents);
@@ -414,8 +471,8 @@ function greedySettle(balances: EffectiveBalance[]): SettlementTxn[] {
   const txns: SettlementTxn[] = [];
 
   while (debtors.length > 0 && creditors.length > 0) {
-    debtors.sort((a, b) => b.amount - a.amount || a.playerId.localeCompare(b.playerId));
-    creditors.sort((a, b) => b.amount - a.amount || a.playerId.localeCompare(b.playerId));
+    debtors.sort((a, b) => b.amount - a.amount || compareIds(a.playerId, b.playerId));
+    creditors.sort((a, b) => b.amount - a.amount || compareIds(a.playerId, b.playerId));
 
     const debtor = debtors[0]!;
     const creditor = creditors[0]!;
@@ -500,13 +557,19 @@ function greedySettleWithRailProxy(
   proxyPlayerId: string
 ): SettlementTxn[] {
   const txns: SettlementTxn[] = [];
+  const add = (txn: SettlementTxn) => {
+    const existing = txns.find((t) => t.fromId === txn.fromId && t.toId === txn.toId);
+    if (existing) existing.amountCents += txn.amountCents;
+    else txns.push(txn);
+  };
   for (const payment of greedySettle(balances)) {
     const fromRail = preferenceByPlayer.get(payment.fromId);
     const toRail = preferenceByPlayer.get(payment.toId);
     if (fromRail && toRail && fromRail !== toRail) {
-      txns.push({ ...payment, toId: proxyPlayerId }, { ...payment, fromId: proxyPlayerId });
+      add({ ...payment, toId: proxyPlayerId });
+      add({ ...payment, fromId: proxyPlayerId });
     } else {
-      txns.push(payment);
+      add(payment);
     }
   }
   return txns;
@@ -531,11 +594,11 @@ function settleWithPaymentPreferences(
     else both.push(balance);
   }
 
-  const venmoPlayerIds = venmoOnly.map((b) => b.playerId).sort();
-  const zellePlayerIds = zelleOnly.map((b) => b.playerId).sort();
+  const venmoPlayerIds = venmoOnly.map((b) => b.playerId).sort(compareIds);
+  const zellePlayerIds = zelleOnly.map((b) => b.playerId).sort(compareIds);
 
   if (both.length > 0) {
-    const proxyPlayerId = both.sort((a, b) => a.playerId.localeCompare(b.playerId))[0]!
+    const proxyPlayerId = both.sort((a, b) => compareIds(a.playerId, b.playerId))[0]!
       .playerId;
     return {
       settlement: {
@@ -578,7 +641,7 @@ function settleWithPaymentPreferences(
   };
 }
 
-function collapsePaymentPreferences(
+export function collapsePaymentPreferences(
   preferences: ReadonlyArray<PaymentPreference>,
   canonical: ReadonlyMap<string, string>
 ): PaymentPreference[] {
@@ -619,6 +682,10 @@ export function buildSettlementPlan(
     preferenceSettlement.settlement ?? settleResidualGroups([resolution.remaining]);
 
   const allTxns = [...resolution.forcedTxns, ...residualSettlement.txns];
+  const rails = paymentPreferenceMap(balances, paymentPreferences);
+  const forcedConflict = resolution.forcedTxns.some(({ fromId, toId }) =>
+    rails.has(fromId) && rails.has(toId) && rails.get(fromId) !== rails.get(toId)
+  );
 
   // Residue = sum across players still in cycles + the open-pool residue
   // (which should be zero for a balanced ledger).
@@ -643,8 +710,24 @@ export function buildSettlementPlan(
     appliedIsolations: resolution.appliedIsolations,
     algorithm: residualSettlement.algorithm,
     subsetCount: residualSettlement.subsetCount,
-    paymentPreferenceStatus: preferenceSettlement.status,
+    paymentPreferenceStatus: forcedConflict
+      ? { ...preferenceSettlement.status, applied: false, isolationConflict: true }
+      : preferenceSettlement.status,
   };
+}
+
+export function settlementInputs(
+  rows: ReadonlyArray<LedgerRow>,
+  adjustments: ReadonlyArray<Adjustment>,
+  isolations: ReadonlyArray<IsolationRule>,
+  aliases: ReadonlyArray<AliasRule>
+) {
+  const canonical = buildCanonicalMap(aliases);
+  const { rules } = collapseIsolations(isolations, canonical);
+  const balances = canonical.size === 0
+    ? applyAdjustments(rows, adjustments)
+    : applyAdjustments(collapseRows(rows, canonical), collapseAdjustments(adjustments, canonical));
+  return { canonical, rules, balances };
 }
 
 /**
@@ -652,8 +735,7 @@ export function buildSettlementPlan(
  *
  * Optional `aliases` collapse the player roster first: each `playerId →
  * aliasToPlayerId` rule folds the source player's net into the target
- * and rewrites adjustments + isolation rules to use canonical ids. This
- * matches the server's `rederivePlan` so both modes settle identically.
+ * and rewrites adjustments + isolation rules to use canonical ids.
  */
 export function computePlan(
   rows: LedgerRow[],
@@ -662,17 +744,9 @@ export function computePlan(
   aliases: ReadonlyArray<AliasRule> = [],
   paymentPreferences: ReadonlyArray<PaymentPreference> = []
 ): { balances: EffectiveBalance[]; plan: SettlementPlan } {
-  if (aliases.length === 0) {
-    const balances = applyAdjustments(rows, adjustments);
-    const plan = buildSettlementPlan(balances, isolations, paymentPreferences);
-    return { balances, plan };
-  }
-  const canonical = buildCanonicalMap(aliases);
-  const collapsedRows = collapseRows(rows, canonical);
-  const collapsedAdjustments = collapseAdjustments(adjustments, canonical);
-  const { rules: collapsedIsolations } = collapseIsolations(isolations, canonical);
-  const collapsedPaymentPreferences = collapsePaymentPreferences(paymentPreferences, canonical);
-  const balances = applyAdjustments(collapsedRows, collapsedAdjustments);
-  const plan = buildSettlementPlan(balances, collapsedIsolations, collapsedPaymentPreferences);
-  return { balances, plan };
+  const { canonical, rules, balances } = settlementInputs(rows, adjustments, isolations, aliases);
+  const preferences = canonical.size === 0
+    ? paymentPreferences
+    : collapsePaymentPreferences(paymentPreferences, canonical);
+  return { balances, plan: buildSettlementPlan(balances, rules, preferences) };
 }

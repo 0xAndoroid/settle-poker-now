@@ -2,28 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchLiveGameRemote,
   finalizeLiveGameRemote,
-  type LiveOutboxRequest,
 } from '@/lib/liveApiClient';
 import { errorMessage, errorStatus as getErrorStatus } from '@/lib/errors';
-import { deriveLiveBankSummary, deriveLivePlayerSummaries } from '@/lib/liveProjection';
 import {
+  deleteCachedLiveSnapshot,
   getCachedLiveSnapshot,
   newClientEventId,
   putCachedLiveSnapshot,
   type LiveOutboxItem,
 } from '@/lib/liveStorage';
 import type {
-  IsolationRule,
+  LiveSettlementChoice,
   LedgerBalancing,
-  LiveChipCheckpoint,
-  LiveEntry,
   LiveGameSnapshot,
-  LivePaymentMethod,
-  LivePlayer,
+  LiveEntryInput,
   LivePlayerStatus,
   PersistedGameSnapshot,
 } from '@/lib/types';
-import { useLiveOutbox, type LiveSyncState } from './useLiveOutbox';
+import { projectPending, useLiveOutbox, type LiveSyncState } from './useLiveOutbox';
 
 export type LiveLoadStatus = 'loading' | 'success' | 'error';
 
@@ -41,7 +37,6 @@ interface Options {
 }
 
 const POLL_INTERVAL_MS = 4000;
-const MUTATION_POLL_GUARD_MS = 3000;
 const CHANNEL_NAME = 'settle-live-game';
 
 export function useLiveGame(
@@ -59,15 +54,7 @@ export function useLiveGame(
     playerId: string,
     patch: { name?: string; status?: LivePlayerStatus; isHost?: boolean }
   ) => Promise<void>;
-  addEntry: (body: {
-    playerId: string;
-    entryType: 'buy_in' | 'cash_out' | 'prior_payment';
-    amountCents: number;
-    toPlayerId?: string | null;
-    paymentMethod?: LivePaymentMethod | null;
-    isFinal?: boolean;
-    note?: string | null;
-  }) => Promise<void>;
+  addEntry: (body: LiveEntryInput) => Promise<void>;
   voidEntry: (entryId: string, voidReason?: string | null) => Promise<void>;
   addChipCheckpoint: (body: {
     checkpointType: 'set_bank_total' | 'verify_table_count' | 'verify_bank_count';
@@ -75,9 +62,7 @@ export function useLiveGame(
     note?: string | null;
   }) => Promise<void>;
   finalize: (
-    force?: boolean,
-    isolations?: ReadonlyArray<IsolationRule>,
-    roundToDollars?: boolean
+    choice: LiveSettlementChoice
   ) => Promise<{ game: PersistedGameSnapshot; redirectPath: string } | null>;
 } {
   const actorLabel = options.actorLabel ?? null;
@@ -89,45 +74,35 @@ export function useLiveGame(
     errorStatus: null,
   });
   const abortRef = useRef<AbortController | null>(null);
-  const lastMutationAtRef = useRef(0);
+  const version = useRef<number | null>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
 
-  const markMutation = useCallback(() => {
-    lastMutationAtRef.current = Date.now();
-  }, []);
-
-  const publishSnapshot = useCallback((snapshot: LiveGameSnapshot) => {
-    channelRef.current?.postMessage({
-      type: 'snapshot',
-      gameId: snapshot.game.id,
-      snapshot,
-    });
-  }, []);
-
-  const setAuthoritative = useCallback(
-    (snapshot: LiveGameSnapshot) => {
-      void putCachedLiveSnapshot(snapshot);
-      const projected = projectPending(snapshot, []);
+  const acceptSnapshot = useCallback(
+    (snapshot: LiveGameSnapshot, source: 'cache' | 'poll' | 'mutation' | 'peer') => {
+      if (snapshot.game.id !== gameId || version.current === null) return;
+      if (snapshot.game.version < version.current) return;
+      version.current = snapshot.game.version;
+      if (source !== 'cache') void putCachedLiveSnapshot(snapshot);
       setState({
         status: 'success',
-        game: projected,
+        game: snapshot,
         serverGame: snapshot,
         error: null,
         errorStatus: null,
       });
-      publishSnapshot(snapshot);
+      if (source === 'mutation') {
+        channelRef.current?.postMessage({ type: 'snapshot', gameId, snapshot });
+      }
     },
-    [publishSnapshot]
+    [gameId]
   );
 
-  const { items, pendingCount, syncState, reload, queue, flush } = useLiveOutbox(gameId, {
+  const { items, pendingCount, syncState, reload, queue: enqueue, flush } = useLiveOutbox(gameId, {
     actorLabel,
-    onSnapshot: (snapshot) => {
-      markMutation();
-      setAuthoritative(snapshot);
-    },
+    snapshot: state.serverGame,
+    onSnapshot: (snapshot) => acceptSnapshot(snapshot, 'mutation'),
     onError: (message) => onErrorRef.current?.(message),
     broadcast: () => {
       channelRef.current?.postMessage({ type: 'outbox', gameId });
@@ -142,43 +117,36 @@ export function useLiveGame(
       error: null,
       errorStatus: null,
     });
-    lastMutationAtRef.current = 0;
+    version.current = 0;
+    let active = true;
     void getCachedLiveSnapshot(gameId).then((cached) => {
-      if (cached) {
-        setState({
-          status: 'success',
-          game: cached,
-          serverGame: cached,
-          error: null,
-          errorStatus: null,
-        });
-      }
+      if (cached && active) acceptSnapshot(cached, 'cache');
     });
-  }, [gameId]);
+    return () => {
+      active = false;
+      version.current = null;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [acceptSnapshot, gameId]);
 
   const refresh = useCallback(async () => {
-    abortRef.current?.abort();
+    if (abortRef.current || version.current === null) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     try {
       const snapshot = await fetchLiveGameRemote(gameId, ctrl.signal);
-      if (Date.now() - lastMutationAtRef.current < MUTATION_POLL_GUARD_MS) {
-        return;
-      }
-      void putCachedLiveSnapshot(snapshot);
-      setState({
-        status: 'success',
-        game: projectPending(snapshot, items),
-        serverGame: snapshot,
-        error: null,
-        errorStatus: null,
-      });
+      if (!ctrl.signal.aborted) acceptSnapshot(snapshot, 'poll');
     } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
+      if (ctrl.signal.aborted || (err as Error).name === 'AbortError') return;
       const message = errorMessage(err);
       const status = getErrorStatus(err);
+      if (status === 404) {
+        version.current = null;
+        void deleteCachedLiveSnapshot(gameId);
+      }
       setState((prev) =>
-        prev.game
+        prev.game && status !== 404
           ? { ...prev, error: message, errorStatus: status }
           : {
               status: 'error',
@@ -189,19 +157,18 @@ export function useLiveGame(
             }
       );
       onErrorRef.current?.(message);
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
     }
-  }, [gameId, items]);
+  }, [acceptSnapshot, gameId]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    setState((prev) => {
-      if (!prev.serverGame) return prev;
-      return { ...prev, game: projectPending(prev.serverGame, items) };
-    });
-  }, [items]);
+  const projected = useMemo(() => state.serverGame
+    ? { ...state, game: projectPending(state.serverGame, items) }
+    : state, [state, items]);
 
   useEffect(() => {
     const channel =
@@ -214,14 +181,7 @@ export function useLiveGame(
         | { type: 'outbox'; gameId: string };
       if (data.gameId !== gameId) return;
       if (data.type === 'snapshot') {
-        void putCachedLiveSnapshot(data.snapshot);
-        setState({
-          status: 'success',
-          game: data.snapshot,
-          serverGame: data.snapshot,
-          error: null,
-          errorStatus: null,
-        });
+        acceptSnapshot(data.snapshot, 'peer');
       } else {
         void reload().then(() => flush());
       }
@@ -230,13 +190,12 @@ export function useLiveGame(
       channel.close();
       channelRef.current = null;
     };
-  }, [flush, gameId, reload]);
+  }, [acceptSnapshot, flush, gameId, reload]);
 
   useEffect(() => {
     let timer: number | null = null;
     const tick = () => {
-      if (document.hidden) return;
-      if (Date.now() - lastMutationAtRef.current < MUTATION_POLL_GUARD_MS) return;
+      if (document.hidden || version.current === null) return;
       void refresh();
       void flush();
     };
@@ -266,32 +225,18 @@ export function useLiveGame(
     };
   }, [flush, refresh]);
 
-  const enqueue = useCallback(
-    async (request: LiveOutboxRequest) => {
-      markMutation();
-      await queue(request);
-    },
-    [markMutation, queue]
-  );
-
   const finalize = useCallback(
-    async (
-      force = false,
-      isolations: ReadonlyArray<IsolationRule> = [],
-      roundToDollars = true
-    ) => {
+    async (choice: LiveSettlementChoice) => {
+      if (!state.serverGame) return null;
       if (pendingCount > 0) {
         onErrorRef.current?.('Sync pending live changes before finalizing.');
         return null;
       }
-      markMutation();
       try {
         return await finalizeLiveGameRemote({
           gameId,
           actorLabel,
-          force,
-          roundToDollars,
-          isolations,
+          ...choice,
           clientEventId: newClientEventId(),
         });
       } catch (err) {
@@ -300,12 +245,12 @@ export function useLiveGame(
         return null;
       }
     },
-    [actorLabel, gameId, markMutation, pendingCount]
+    [actorLabel, gameId, pendingCount, state.serverGame]
   );
 
   return useMemo(
     () => ({
-      state,
+      state: projected,
       outboxItems: items,
       pendingCount,
       syncState,
@@ -318,15 +263,7 @@ export function useLiveGame(
         playerId: string,
         patch: { name?: string; status?: LivePlayerStatus; isHost?: boolean }
       ) => enqueue({ kind: 'patch_player', playerId, body: patch }),
-      addEntry: (body: {
-        playerId: string;
-        entryType: 'buy_in' | 'cash_out' | 'prior_payment';
-        amountCents: number;
-        toPlayerId?: string | null;
-        paymentMethod?: LivePaymentMethod | null;
-        isFinal?: boolean;
-        note?: string | null;
-      }) => enqueue({ kind: 'add_entry', body }),
+      addEntry: (body: LiveEntryInput) => enqueue({ kind: 'add_entry', body }),
       voidEntry: (entryId: string, voidReason?: string | null) =>
         enqueue({ kind: 'void_entry', entryId, body: { voidReason } }),
       addChipCheckpoint: (body: {
@@ -344,204 +281,6 @@ export function useLiveGame(
       },
       finalize,
     }),
-    [enqueue, finalize, items, pendingCount, refresh, state, syncState]
+    [enqueue, finalize, items, pendingCount, projected, refresh, state, syncState]
   );
-}
-
-export function projectPending(
-  snapshot: LiveGameSnapshot,
-  items: ReadonlyArray<LiveOutboxItem>
-): LiveGameSnapshot {
-  // An item can be applied server-side before the outbox learns about it
-  // (response lost, retry pending) — a poll snapshot then already contains
-  // the entry. Replaying it on top would double-count the amount, so any
-  // clientEventId already present in the snapshot is skipped.
-  const appliedEventIds = new Set<string>();
-  for (const entry of snapshot.entries) appliedEventIds.add(entry.clientEventId);
-  for (const checkpoint of snapshot.chipCheckpoints) appliedEventIds.add(checkpoint.clientEventId);
-  for (const event of snapshot.audit) {
-    if (event.clientEventId) appliedEventIds.add(event.clientEventId);
-  }
-  // busted_paid_host persists as TWO entries with suffixed event ids
-  // (functions/lib/live-db.ts), so match those alongside the bare id.
-  const serverApplied = (clientEventId: string) =>
-    appliedEventIds.has(clientEventId) ||
-    appliedEventIds.has(`${clientEventId}:cashout`) ||
-    appliedEventIds.has(`${clientEventId}:payment`);
-  const pending = items.filter(
-    (item) => item.status !== 'synced' && !serverApplied(item.clientEventId)
-  );
-  if (pending.length === 0) return snapshot;
-  const game = { ...snapshot.game };
-  const players: LivePlayer[] = snapshot.players.map((player) => ({ ...player }));
-  const entries: LiveEntry[] = snapshot.entries.map((entry) => ({ ...entry }));
-  const chipCheckpoints: LiveChipCheckpoint[] = snapshot.chipCheckpoints.map((checkpoint) => ({
-    ...checkpoint,
-  }));
-
-  for (const item of pending) {
-    const createdAt = item.createdAt;
-    const request = item.request;
-    if (request.kind === 'set_ledger_balancing') {
-      game.ledgerBalancing = request.body.ledgerBalancing;
-    } else if (request.kind === 'add_player') {
-      const playerId = `pending_${item.clientEventId}`;
-      players.push({
-        gameId: snapshot.game.id,
-        playerId,
-        name: request.body.name,
-        isHost: request.body.isHost === true,
-        status: 'active',
-        sortOrder: players.length,
-        createdAt,
-        updatedAt: createdAt,
-      });
-      if (request.body.isHost === true) {
-        for (const player of players) player.isHost = player.playerId === playerId;
-        game.hostPlayerId = playerId;
-      }
-    } else if (request.kind === 'patch_player') {
-      const player = players.find((p) => p.playerId === request.playerId);
-      if (player) {
-        if (request.body.name !== undefined) player.name = request.body.name;
-        if (request.body.status !== undefined) player.status = request.body.status;
-        if (request.body.isHost === true) {
-          for (const p of players) p.isHost = p.playerId === request.playerId;
-          game.hostPlayerId = request.playerId;
-        }
-      }
-    } else if (request.kind === 'add_entry') {
-      entries.push(pendingEntry(snapshot.game.id, item, request.body));
-      applyPendingPlayerStatus(
-        players,
-        request.body.playerId,
-        request.body.entryType,
-        request.body.amountCents,
-        request.body.isFinal === true
-      );
-    } else if (request.kind === 'busted_paid_host') {
-      entries.push(
-        pendingEntry(snapshot.game.id, item, {
-          playerId: request.body.playerId,
-          entryType: 'cash_out',
-          amountCents: 0,
-          isFinal: true,
-        }),
-        pendingEntry(
-          snapshot.game.id,
-          {
-            ...item,
-            clientEventId: `${item.clientEventId}:payment`,
-          },
-          {
-            playerId: request.body.playerId,
-            entryType: 'prior_payment',
-            amountCents: request.body.amountCents,
-            toPlayerId: request.body.toPlayerId ?? game.hostPlayerId,
-            paymentMethod: request.body.paymentMethod ?? null,
-          }
-        )
-      );
-      applyPendingPlayerStatus(players, request.body.playerId, 'cash_out', 0, true);
-    } else if (request.kind === 'void_entry') {
-      const entry = entries.find((row) => row.id === request.entryId);
-      if (entry) {
-        entry.voidedAt = createdAt;
-        entry.voidReason = request.body.voidReason ?? null;
-      }
-    } else {
-      if (request.body.checkpointType === 'set_bank_total') {
-        game.totalChipBankCents = request.body.amountCents;
-      }
-      const bank = deriveLiveBankSummary({
-        ...snapshot,
-        game,
-        entries,
-        chipCheckpoints,
-      });
-      const expected =
-        request.body.checkpointType === 'set_bank_total'
-          ? request.body.amountCents
-          : request.body.checkpointType === 'verify_table_count'
-            ? bank.chipsInPlayCents
-            : bank.expectedBankOnHandCents;
-      chipCheckpoints.push({
-        id: `pending_${item.clientEventId}`,
-        gameId: snapshot.game.id,
-        checkpointType: request.body.checkpointType,
-        amountCents: request.body.amountCents,
-        expectedCents: expected,
-        deltaCents: expected === null ? null : request.body.amountCents - expected,
-        note: request.body.note ?? null,
-        clientEventId: item.clientEventId,
-        createdAt,
-        createdBy: null,
-      });
-    }
-  }
-
-  const partial = {
-    ...snapshot,
-    game,
-    players,
-    entries,
-    chipCheckpoints,
-  };
-  return {
-    ...partial,
-    playerSummaries: deriveLivePlayerSummaries(partial),
-    bankSummary: deriveLiveBankSummary(partial),
-  };
-}
-
-function applyPendingPlayerStatus(
-  players: LivePlayer[],
-  playerId: string,
-  entryType: 'buy_in' | 'cash_out' | 'prior_payment',
-  amountCents: number,
-  isFinal: boolean
-): void {
-  const player = players.find((row) => row.playerId === playerId);
-  if (!player) return;
-  if (entryType === 'buy_in') {
-    if (player.status === 'busted' || player.status === 'cashed_out') {
-      player.status = 'active';
-    }
-    return;
-  }
-  if (entryType === 'cash_out' && isFinal) {
-    player.status = amountCents === 0 ? 'busted' : 'cashed_out';
-  }
-}
-
-function pendingEntry(
-  gameId: string,
-  item: LiveOutboxItem,
-  body: {
-    playerId: string;
-    entryType: 'buy_in' | 'cash_out' | 'prior_payment';
-    amountCents: number;
-    toPlayerId?: string | null;
-    paymentMethod?: LivePaymentMethod | null;
-    isFinal?: boolean;
-    note?: string | null;
-  }
-): LiveEntry {
-  return {
-    id: `pending_${item.clientEventId}`,
-    gameId,
-    playerId: body.playerId,
-    entryType: body.entryType,
-    amountCents: body.amountCents,
-    toPlayerId: body.toPlayerId ?? null,
-    paymentMethod: body.paymentMethod ?? null,
-    isFinal: body.isFinal === true,
-    note: body.note ?? null,
-    clientEventId: item.clientEventId,
-    createdAt: item.createdAt,
-    createdBy: null,
-    voidedAt: null,
-    voidedBy: null,
-    voidReason: null,
-  };
 }

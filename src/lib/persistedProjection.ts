@@ -1,5 +1,5 @@
 import { OPTIMAL_PARTITION_LIMIT } from './settle';
-import { buildCanonicalMap, canonicalOf } from './aliases';
+import { buildCanonicalMap, canonicalOf, collapseIsolations } from './aliases';
 import type {
   EffectiveBalance,
   IsolationRule,
@@ -131,7 +131,8 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
     forced: p.forced,
   }));
 
-  const cyclePlayerIds = findIsolationCycles(snap.isolations);
+  const { rules } = collapseIsolations(snap.isolations, buildCanonicalMap(snap.aliases));
+  const cyclePlayerIds = findIsolationCycles(rules);
 
   const nonZeroPlayers = snap.players.filter((p) => p.netCents !== 0).length;
   const algorithm: SettlementAlgorithm =
@@ -142,10 +143,7 @@ export function projectSettlementPlan(snap: PersistedGameSnapshot): SettlementPl
     isFullyBalanced: cyclePlayerIds.length === 0,
     residueCents: 0,
     cyclePlayerIds,
-    appliedIsolations: snap.isolations.map((r) => ({
-      playerId: r.playerId,
-      counterpartId: r.counterpartId,
-    })),
+    appliedIsolations: rules,
     algorithm,
     subsetCount: 1,
     paymentPreferenceStatus: {

@@ -6,7 +6,7 @@ interface IsolationPanelProps {
   balances: EffectiveBalance[];
   isolations: IsolationRule[];
   cyclePlayerIds: string[];
-  onChange: (rules: IsolationRule[]) => void;
+  onChange: (playerId: string, counterpartId: string | null) => void;
 }
 
 export function IsolationPanel({
@@ -26,14 +26,6 @@ export function IsolationPanel({
   const sorted = balances
     .slice()
     .sort((a, b) => a.nickname.localeCompare(b.nickname));
-
-  const setRule = (playerId: string, counterpartId: string | null) => {
-    const filtered = isolations.filter((r) => r.playerId !== playerId);
-    if (counterpartId) {
-      filtered.push({ playerId, counterpartId });
-    }
-    onChange(filtered);
-  };
 
   return (
     <section aria-labelledby="isolation-heading" className="card kc-orange">
@@ -81,7 +73,7 @@ export function IsolationPanel({
                 <select
                   value={rule?.counterpartId ?? ''}
                   onChange={(e) =>
-                    setRule(b.playerId, e.target.value || null)
+                    onChange(b.playerId, e.target.value || null)
                   }
                   className={cn(
                     'font-sans text-[12px] font-semibold bg-fill-1 border border-line-strong text-fg rounded-[6px]',

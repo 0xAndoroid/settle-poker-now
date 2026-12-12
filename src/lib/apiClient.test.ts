@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
   addAdjustmentRemote,
+  createFinalizedGame,
   clearIsolationRemote,
   removeAdjustmentRemote,
   setIsolationRemote,
@@ -65,6 +66,19 @@ afterEach(() => {
 });
 
 describe('apiClient', () => {
+  it('sends the manual ledger unit when locking the preview', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ game: SAMPLE_SNAPSHOT }));
+    await createFinalizedGame({
+      pokernowUrl: 'abc123',
+      unitOverride: 'dollars',
+      adjustments: [],
+      isolations: [],
+      aliases: [],
+      paymentPreferences: [],
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string).unitOverride).toBe('dollars');
+  });
+
   it('setPaymentCompleted sends the actor and completion state and returns the full snapshot', async () => {
     fetchMock.mockResolvedValueOnce(okJson({ game: SAMPLE_SNAPSHOT }));
 

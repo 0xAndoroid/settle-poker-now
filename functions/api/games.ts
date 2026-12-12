@@ -23,6 +23,7 @@
  * want clients to lie about the player nets).
  */
 
+import type { LedgerUnit, UnitProvenance } from '../../src/lib/types';
 import { parseLedgerCsv } from '../../src/lib/csv';
 import { extractGameId } from '../../src/lib/pokernow';
 import { parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
@@ -33,6 +34,7 @@ import {
   OPTIONS_NO_CONTENT,
   errorResponse,
   jsonResponse,
+  mapMutationError,
   readJsonBody,
 } from '../lib/responses';
 
@@ -66,6 +68,9 @@ interface CreateBody {
   pokernowUrl?: string;
   actorLabel?: string;
   finalize?: boolean;
+  confirmedPayments?: unknown;
+  unitOverride?: LedgerUnit | null;
+  unitProvenance?: UnitProvenance;
   adjustments?: AdjustmentBody[];
   isolations?: IsolationBody[];
   aliases?: AliasBody[];
@@ -125,6 +130,9 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   }
 
   const finalize = body.finalize === true;
+  if (!finalize && body.confirmedPayments !== undefined) {
+    return errorResponse(400, 'Confirmed payments require finalization.');
+  }
   const adjustments = body.adjustments ?? [];
   const isolations = body.isolations ?? [];
   const aliases = body.aliases ?? [];
@@ -148,7 +156,15 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
     }
   }
 
-  const fetched = await fetchLedger(pokernowGameId, ctx);
+  const unitOverride = finalize ? body.unitOverride : null;
+  if (unitOverride != null && unitOverride !== 'cents' && unitOverride !== 'dollars') {
+    return errorResponse(400, 'unitOverride must be cents or dollars.');
+  }
+  const unitProvenance = body.unitProvenance ?? 'user';
+  if (unitOverride && !['user', 'header', 'heuristic'].includes(unitProvenance)) {
+    return errorResponse(400, 'Invalid unit provenance.');
+  }
+  const fetched = await fetchLedger(pokernowGameId, ctx, unitOverride, unitProvenance);
   if (!fetched.ok) return fetched.response;
   const { ledger, provenance } = fetched;
 
@@ -163,6 +179,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       const snapshot = await createGameFinalized(ctx.env.DB, {
         pokernowGameId,
         sourceUnit: ledger.unit,
+        confirmedPayments: body.confirmedPayments,
         unitProvenance: provenance,
         startedAt: ledger.startedAt?.getTime() ?? null,
         endedAt: ledger.endedAt?.getTime() ?? null,
@@ -181,9 +198,8 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
         { status: 201, headers: { ...CORS_HEADERS, 'X-Game-Id': snapshot.game.id } }
       );
     } catch (err) {
-      if (err instanceof Error && err.name.endsWith('ValidationError')) {
-        return errorResponse(400, err.message);
-      }
+      const mapped = mapMutationError(err);
+      if (mapped) return mapped;
       throw err;
     }
   }
@@ -209,7 +225,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
 interface FetchOk {
   ok: true;
   ledger: ReturnType<typeof parseLedgerCsv>;
-  provenance: 'header' | 'heuristic';
+  provenance: UnitProvenance;
 }
 
 interface FetchErr {
@@ -219,7 +235,9 @@ interface FetchErr {
 
 async function fetchLedger(
   pokernowGameId: string,
-  ctx: { env: Env; request: Request }
+  ctx: { env: Env; request: Request },
+  unitOverride: LedgerUnit | null | undefined,
+  unitProvenance: UnitProvenance
 ): Promise<FetchOk | FetchErr> {
   if (pokernowGameId === 'demo') {
     const demoUrl = new URL('/demo-ledger.csv', ctx.request.url);
@@ -233,14 +251,14 @@ async function fetchLedger(
     const demoCsv = await demo.text();
     return {
       ok: true,
-      ledger: parseLedgerCsv(demoCsv, { unit: 'cents' }),
-      provenance: 'header',
+      ledger: parseLedgerCsv(demoCsv, { unit: unitOverride ?? 'cents' }),
+      provenance: unitOverride ? unitProvenance : 'header',
     };
   }
 
   const [csvResult, centsMode] = await Promise.all([
     fetchLedgerCsv(pokernowGameId),
-    detectCentsMode(pokernowGameId),
+    unitOverride ? null : detectCentsMode(pokernowGameId),
   ]);
   if (csvResult.status !== 200 || !csvResult.csv) {
     if (csvResult.status === 404) {
@@ -260,11 +278,12 @@ async function fetchLedger(
 
   const unitFromHeader = centsMode === true ? 'cents' : centsMode === false ? 'dollars' : null;
 
-  if (unitFromHeader) {
+  const unit = unitOverride ?? unitFromHeader;
+  if (unit) {
     return {
       ok: true,
-      ledger: parseLedgerCsv(csvResult.csv, { unit: unitFromHeader }),
-      provenance: 'header',
+      ledger: parseLedgerCsv(csvResult.csv, { unit }),
+      provenance: unitOverride ? unitProvenance : 'header',
     };
   }
   return {

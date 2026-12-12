@@ -32,6 +32,7 @@ export interface HashState {
   /** User-specified unit override. `null` = no override (use worker hint / heuristic). */
   unitOverride: LedgerUnit | null;
   ledgerBalancing?: LedgerBalancing;
+  roundToDollars?: boolean;
 }
 
 const EMPTY: HashState = {
@@ -85,6 +86,7 @@ export function encodeHash(state: HashState): string {
     al: state.aliases.map((r) => ({ p: r.playerId, t: r.aliasToPlayerId })),
     pp: state.paymentPreferences.map((p) => ({ p: p.playerId, r: p.rail })),
     u: state.unitOverride ?? null,
+    r: state.roundToDollars === false ? false : undefined,
     lb: state.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING,
   };
   return toBase64Url(JSON.stringify(payload));
@@ -104,6 +106,7 @@ export function decodeHash(hash: string): HashState {
       pp?: { p: string; r: string }[];
       u?: LedgerUnit | null;
       lb?: unknown;
+      r?: unknown;
     };
 
     const adjustments: Adjustment[] = (parsed.a ?? [])
@@ -160,6 +163,7 @@ export function decodeHash(hash: string): HashState {
       paymentPreferences,
       unitOverride,
       ledgerBalancing,
+      ...(parsed.r === false ? { roundToDollars: false } : {}),
     };
   } catch {
     return { ...EMPTY };

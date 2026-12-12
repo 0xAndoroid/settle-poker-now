@@ -1,3 +1,4 @@
+import { compareIds } from './id';
 import { formatDollars } from './money';
 import type { LedgerBalancing, LedgerRow, LiveProportionalAdjustment } from './types';
 
@@ -32,10 +33,11 @@ export function parseLedgerBalancing(value: unknown): LedgerBalancing {
 
 export function balanceFinalLedgerRows(
   rows: ReadonlyArray<LedgerRow>,
-  balancing: LedgerBalancing = DEFAULT_LEDGER_BALANCING
+  balancing: LedgerBalancing = DEFAULT_LEDGER_BALANCING,
+  targetCents = 0
 ): { rows: LedgerRow[]; proportionalAdjustments: LiveProportionalAdjustment[] } {
   const out = rows.map((row) => ({ ...row }));
-  const sumCents = out.reduce((acc, row) => acc + row.netCents, 0);
+  const sumCents = out.reduce((acc, row) => acc + row.netCents, 0) - targetCents;
   if (sumCents === 0) return { rows: out, proportionalAdjustments: [] };
 
   const candidates = out
@@ -70,7 +72,7 @@ export function balanceFinalLedgerRows(
     .sort((a, b) => {
       const aId = out[a.index]!.playerId;
       const bId = out[b.index]!.playerId;
-      return b.remainder - a.remainder || (aId < bId ? -1 : aId > bId ? 1 : 0);
+      return b.remainder - a.remainder || compareIds(aId, bId);
     });
   for (let i = 0; i < remainderCount; i++) byRemainder[i % byRemainder.length]!.amountAbs += 1;
 

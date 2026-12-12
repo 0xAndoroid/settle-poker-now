@@ -27,7 +27,7 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     { game: snapshot },
     {
       headers: {
-        'Cache-Control': 'public, max-age=10, must-revalidate',
+        'Cache-Control': 'no-store',
         'X-Game-Updated-At': String(snapshot.game.updatedAt),
       },
     }

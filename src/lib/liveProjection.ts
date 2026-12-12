@@ -1,9 +1,11 @@
+import { compareIds } from './id';
 import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, ledgerBalancingLabel } from './ledgerBalancing';
 import { ledgerBalances } from './csv';
 import { formatDollars, formatNet } from './money';
 import { roundAdjustmentAmountsToDollars, roundLedgerRowsToDollars } from './settle';
 import type {
   Adjustment,
+  IsolationRule,
   LedgerRow,
   LiveBankSummary,
   LiveChipCheckpoint,
@@ -18,6 +20,16 @@ import type {
 
 function activeEntries(entries: ReadonlyArray<LiveEntry>): LiveEntry[] {
   return entries.filter((entry) => entry.voidedAt === null);
+}
+
+export function latestBuyInId(entries: ReadonlyArray<LiveEntry>, playerId: string): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (entry.playerId === playerId && entry.entryType === 'buy_in' && entry.voidedAt === null) {
+      return entry.id;
+    }
+  }
+  return null;
 }
 
 export function deriveLivePlayerSummaries(
@@ -78,6 +90,8 @@ export function deriveLivePlayerSummaries(
     summary.lastEntryAt = Math.max(summary.lastEntryAt ?? 0, entry.createdAt);
     if (entry.entryType === 'buy_in') {
       summary.buyInCents += entry.amountCents;
+      summary.hasFinalCashout = false;
+      summary.finalCashoutCents = null;
     } else if (entry.entryType === 'cash_out') {
       summary.cashOutCents += entry.amountCents;
       if (entry.isFinal) {
@@ -104,7 +118,7 @@ export function deriveLivePlayerSummaries(
       (players.find((p) => p.playerId === a.playerId)?.sortOrder ?? 9999) -
         (players.find((p) => p.playerId === b.playerId)?.sortOrder ?? 9999) ||
       a.name.localeCompare(b.name) ||
-      a.playerId.localeCompare(b.playerId)
+      compareIds(a.playerId, b.playerId)
   );
 }
 
@@ -185,6 +199,17 @@ export function derivePriorPaymentAdjustments(snapshot: LiveGameSnapshot): Adjus
       toId: entry.toPlayerId!,
       amountCents: entry.amountCents,
     }));
+}
+
+export function normalizeLiveIsolations(
+  rules: ReadonlyArray<IsolationRule>,
+  ids?: ReadonlyMap<string, string | null>
+): IsolationRule[] {
+  const targets = new Map<string, string>();
+  for (const { playerId, counterpartId } of rules) {
+    targets.set(ids?.get(playerId) ?? playerId, ids?.get(counterpartId) ?? counterpartId);
+  }
+  return Array.from(targets, ([playerId, counterpartId]) => ({ playerId, counterpartId }));
 }
 
 export function validateLiveFinalization(
@@ -327,13 +352,16 @@ export function validateLiveFinalization(
       : 'One or more prior payments references a player outside the final ledger.'
   );
 
-  const duplicateFinals = summaries.filter((summary) => {
-    const finalCount = activeEntries(snapshot.entries).filter(
-      (entry) =>
-        entry.playerId === summary.playerId && entry.entryType === 'cash_out' && entry.isFinal
-    ).length;
-    return finalCount > 1;
-  });
+  const closed = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const entry of activeEntries(snapshot.entries)) {
+    if (entry.entryType === 'buy_in') closed.delete(entry.playerId);
+    if (entry.entryType === 'cash_out' && entry.isFinal) {
+      if (closed.has(entry.playerId)) duplicates.add(entry.playerId);
+      closed.add(entry.playerId);
+    }
+  }
+  const duplicateFinals = summaries.filter((s) => duplicates.has(s.playerId));
   addCheck(
     'one_final_cashout',
     'one final cashout per player',
@@ -351,6 +379,7 @@ export function validateLiveFinalization(
 
   return {
     ok: errors.length === 0,
+    gameComplete,
     checks,
     errors,
     warnings,

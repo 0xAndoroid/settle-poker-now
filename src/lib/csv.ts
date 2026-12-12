@@ -25,6 +25,7 @@
  */
 
 import Papa from 'papaparse';
+import { compareIds } from './id';
 import type { LedgerRow, LedgerUnit, ParsedLedger } from './types';
 
 interface RawRow {
@@ -204,7 +205,7 @@ export function parseLedgerCsv(
     buyOutCents: acc.buyOutRaw * multiplier,
   }));
 
-  rows.sort((a, b) => b.netCents - a.netCents || a.playerId.localeCompare(b.playerId));
+  rows.sort((a, b) => b.netCents - a.netCents || compareIds(a.playerId, b.playerId));
 
   return {
     rows,

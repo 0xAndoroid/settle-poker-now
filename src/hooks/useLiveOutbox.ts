@@ -1,20 +1,29 @@
+import { ApiError } from '@/lib/apiClient';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   sendLiveOutboxRequest,
   type LiveOutboxRequest,
 } from '@/lib/liveApiClient';
 import {
+  isPending,
+  pendingInDependencyOrder,
+  rejectDependencies,
+  resolvedIds,
+  resolveOutboxRequest,
   listLiveOutboxItems,
   newClientEventId,
   putLiveOutboxItem,
   updateLiveOutboxItem,
   type LiveOutboxItem,
 } from '@/lib/liveStorage';
-import type { LiveGameSnapshot } from '@/lib/types';
+import { matchesLossOffer } from '@/lib/livePlayers';
+import { deriveLiveBankSummary, deriveLivePlayerSummaries, latestBuyInId } from '@/lib/liveProjection';
+import type { LiveChipCheckpoint, LiveEntry, LiveEntryInput, LiveGameSnapshot, LivePlayer } from '@/lib/types';
 
 export type LiveSyncState = 'online' | 'syncing' | 'offline' | 'unsynced' | 'error';
 
 interface Options {
+  snapshot?: LiveGameSnapshot | null;
   actorLabel: string | null;
   onSnapshot: (snapshot: LiveGameSnapshot) => void;
   onError?: (message: string) => void;
@@ -29,7 +38,7 @@ export function useLiveOutbox(
   pendingCount: number;
   syncState: LiveSyncState;
   reload: () => Promise<void>;
-  queue: (request: LiveOutboxRequest) => Promise<string>;
+  queue: (request: LiveOutboxRequest) => Promise<void>;
   flush: () => Promise<void>;
 } {
   const [items, setItems] = useState<LiveOutboxItem[]>([]);
@@ -56,8 +65,28 @@ export function useLiveOutbox(
     try {
       const rows = await listLiveOutboxItems(gameId);
       setItems(rows);
-      const pending = rows.filter((item) => item.status !== 'synced');
-      for (const item of pending) {
+      const ids = resolvedIds(rows, optionsRef.current.snapshot);
+      for (const item of pendingInDependencyOrder(rows)) {
+        const key = `pending_${item.clientEventId}`;
+        const saved = ids.get(key);
+        if (saved) {
+          await updateLiveOutboxItem(item.clientEventId, {
+            status: 'synced', resolvedId: saved, lastError: null,
+          });
+          await reload();
+          continue;
+        }
+        const { request, state } = resolveOutboxRequest(item.request, ids);
+        if (state === 'pending') continue;
+        if (state === 'rejected') {
+          rejectDependencies(ids, item);
+          await updateLiveOutboxItem(item.clientEventId, {
+            status: 'rejected',
+            lastError: 'The referenced change was rejected.',
+          });
+          await reload();
+          continue;
+        }
         await updateLiveOutboxItem(item.clientEventId, {
           status: 'syncing',
           attempts: item.attempts + 1,
@@ -69,23 +98,29 @@ export function useLiveOutbox(
             gameId,
             clientEventId: item.clientEventId,
             actorLabel: optionsRef.current.actorLabel,
-            request: item.request,
+            request,
           });
+          for (const [id, saved] of resolvedIds([], snapshot)) ids.set(id, saved);
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'synced',
+            resolvedId: ids.get(key) ?? undefined,
             lastError: null,
           });
           optionsRef.current.onSnapshot(snapshot);
           optionsRef.current.broadcast?.();
         } catch (err) {
+          const shortcut = request.kind === 'add_entry' && request.body.lossOffer !== undefined;
+          const rejected = err instanceof ApiError &&
+            (err.status === 400 || (shortcut && (err.status === 409 || err.status === 423)));
+          if (rejected) rejectDependencies(ids, item);
           const message = err instanceof Error ? err.message : 'Sync failed.';
           await updateLiveOutboxItem(item.clientEventId, {
-            status: 'error',
+            status: rejected ? 'rejected' : 'error',
             lastError: message,
           });
           setLastError(message);
           optionsRef.current.onError?.(message);
-          break;
+          if (!rejected) break;
         } finally {
           await reload();
         }
@@ -98,6 +133,14 @@ export function useLiveOutbox(
 
   const queue = useCallback(
     async (request: LiveOutboxRequest) => {
+      if (isFinalCashout(request) && request.body.finalBuyInId === undefined) {
+        const snapshot = optionsRef.current.snapshot;
+        if (!snapshot) throw new Error('Load the table before recording a final cashout.');
+        const projected = projectPending(snapshot, await listLiveOutboxItems(gameId));
+        const finalBuyInId = latestBuyInId(projected.entries, request.body.playerId);
+        request = { ...request };
+        request.body = { ...request.body, finalBuyInId };
+      }
       const clientEventId = newClientEventId();
       const item: LiveOutboxItem = {
         clientEventId,
@@ -112,16 +155,15 @@ export function useLiveOutbox(
       await reload();
       optionsRef.current.broadcast?.();
       void flush();
-      return clientEventId;
     },
     [flush, gameId, reload]
   );
 
+  const waitingForSnapshot = options.snapshot === null;
   useEffect(() => {
-    void reload().then(() => {
-      void flush();
-    });
-  }, [flush, reload]);
+    if (waitingForSnapshot) void reload();
+    else void flush();
+  }, [flush, reload, waitingForSnapshot]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -131,17 +173,223 @@ export function useLiveOutbox(
     return () => window.removeEventListener('online', onOnline);
   }, [flush]);
 
-  const pendingCount = items.filter((item) => item.status !== 'synced').length;
+  const pendingCount = items.filter(isPending).length;
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const syncState: LiveSyncState = offline
     ? 'offline'
     : syncing
       ? 'syncing'
-      : lastError
+      : lastError || items.some((item) => item.status === 'rejected')
         ? 'error'
         : pendingCount > 0
           ? 'unsynced'
           : 'online';
 
   return { items, pendingCount, syncState, reload, queue, flush };
+}
+
+function isFinalCashout(
+  request: LiveOutboxRequest
+): request is Extract<LiveOutboxRequest, { kind: 'add_entry' | 'busted_paid_host' }> {
+  return request.kind === 'busted_paid_host' ||
+    (request.kind === 'add_entry' && request.body.entryType === 'cash_out' && request.body.isFinal === true);
+}
+
+export function projectPending(
+  snapshot: LiveGameSnapshot,
+  items: ReadonlyArray<LiveOutboxItem>
+): LiveGameSnapshot {
+  // An item can be applied server-side before the outbox learns about it
+  // (response lost, retry pending) — a poll snapshot then already contains
+  // the entry. Replaying it on top would double-count the amount, so any
+  // clientEventId already present in the snapshot is skipped.
+  const appliedEventIds = new Set<string>();
+  for (const player of snapshot.players) {
+    if (player.clientEventId) appliedEventIds.add(player.clientEventId);
+  }
+  for (const entry of snapshot.entries) appliedEventIds.add(entry.clientEventId);
+  for (const checkpoint of snapshot.chipCheckpoints) appliedEventIds.add(checkpoint.clientEventId);
+  for (const event of snapshot.audit) {
+    if (event.clientEventId) appliedEventIds.add(event.clientEventId);
+  }
+  // busted_paid_host persists as TWO entries with suffixed event ids
+  // (functions/lib/live-db.ts), so match those alongside the bare id.
+  const serverApplied = (clientEventId: string) =>
+    appliedEventIds.has(clientEventId) ||
+    appliedEventIds.has(`${clientEventId}:cashout`) ||
+    appliedEventIds.has(`${clientEventId}:payment`);
+  const pending = pendingInDependencyOrder(items).filter((item) => !serverApplied(item.clientEventId));
+  if (pending.length === 0) return snapshot;
+  const game = { ...snapshot.game };
+  const players: LivePlayer[] = snapshot.players.map((player) => ({ ...player }));
+  const entries: LiveEntry[] = snapshot.entries.map((entry) => ({ ...entry }));
+  const chipCheckpoints: LiveChipCheckpoint[] = snapshot.chipCheckpoints.map((checkpoint) => ({
+    ...checkpoint,
+  }));
+
+  const ids = resolvedIds(items, snapshot);
+  for (const item of pending) {
+    const createdAt = item.createdAt;
+    const { request, state } = resolveOutboxRequest(item.request, ids);
+    if (state === 'rejected') {
+      rejectDependencies(ids, item);
+      continue;
+    }
+    if (isFinalCashout(request) && request.body.finalBuyInId !== undefined &&
+        request.body.finalBuyInId !== latestBuyInId(entries, request.body.playerId)) continue;
+    if (request.kind === 'set_ledger_balancing') {
+      game.ledgerBalancing = request.body.ledgerBalancing;
+    } else if (request.kind === 'add_player') {
+      const playerId = `pending_${item.clientEventId}`;
+      players.push({
+        gameId: snapshot.game.id,
+        playerId,
+        name: request.body.name,
+        isHost: request.body.isHost === true,
+        status: 'active',
+        sortOrder: players.length,
+        createdAt,
+        updatedAt: createdAt,
+      });
+      if (request.body.isHost === true) {
+        for (const player of players) player.isHost = player.playerId === playerId;
+        game.hostPlayerId = playerId;
+      }
+    } else if (request.kind === 'patch_player') {
+      const player = players.find((p) => p.playerId === request.playerId);
+      if (player) {
+        if (request.body.name !== undefined) player.name = request.body.name;
+        if (request.body.status !== undefined) player.status = request.body.status;
+        if (request.body.isHost === true) {
+          for (const p of players) p.isHost = p.playerId === request.playerId;
+          game.hostPlayerId = request.playerId;
+        }
+      }
+    } else if (request.kind === 'add_entry') {
+      if (request.body.lossOffer && !matchesLossOffer(snapshot, request.body)) continue;
+      entries.push(pendingEntry(snapshot.game.id, item, request.body));
+      applyPendingPlayerStatus(
+        players,
+        request.body.playerId,
+        request.body.entryType,
+        request.body.amountCents,
+        request.body.isFinal === true
+      );
+    } else if (request.kind === 'busted_paid_host') {
+      entries.push(
+        pendingEntry(snapshot.game.id, item, {
+          playerId: request.body.playerId,
+          entryType: 'cash_out',
+          amountCents: 0,
+          isFinal: true,
+        }),
+        pendingEntry(
+          snapshot.game.id,
+          {
+            ...item,
+            clientEventId: `${item.clientEventId}:payment`,
+          },
+          {
+            playerId: request.body.playerId,
+            entryType: 'prior_payment',
+            amountCents: request.body.amountCents,
+            toPlayerId: request.body.toPlayerId ?? game.hostPlayerId,
+            paymentMethod: request.body.paymentMethod ?? null,
+          }
+        )
+      );
+      applyPendingPlayerStatus(players, request.body.playerId, 'cash_out', 0, true);
+    } else if (request.kind === 'void_entry') {
+      const entry = entries.find((row) => row.id === request.entryId);
+      if (entry) {
+        entry.voidedAt = createdAt;
+        entry.voidReason = request.body.voidReason ?? null;
+      }
+    } else {
+      if (request.body.checkpointType === 'set_bank_total') {
+        game.totalChipBankCents = request.body.amountCents;
+      }
+      const bank = deriveLiveBankSummary({
+        ...snapshot,
+        game,
+        entries,
+        chipCheckpoints,
+      });
+      const expected =
+        request.body.checkpointType === 'set_bank_total'
+          ? request.body.amountCents
+          : request.body.checkpointType === 'verify_table_count'
+            ? bank.chipsInPlayCents
+            : bank.expectedBankOnHandCents;
+      chipCheckpoints.push({
+        id: `pending_${item.clientEventId}`,
+        gameId: snapshot.game.id,
+        checkpointType: request.body.checkpointType,
+        amountCents: request.body.amountCents,
+        expectedCents: expected,
+        deltaCents: expected === null ? null : request.body.amountCents - expected,
+        note: request.body.note ?? null,
+        clientEventId: item.clientEventId,
+        createdAt,
+        createdBy: null,
+      });
+    }
+  }
+
+  const partial = {
+    ...snapshot,
+    game,
+    players,
+    entries,
+    chipCheckpoints,
+  };
+  return {
+    ...partial,
+    playerSummaries: deriveLivePlayerSummaries(partial),
+    bankSummary: deriveLiveBankSummary(partial),
+  };
+}
+
+function applyPendingPlayerStatus(
+  players: LivePlayer[],
+  playerId: string,
+  entryType: 'buy_in' | 'cash_out' | 'prior_payment',
+  amountCents: number,
+  isFinal: boolean
+): void {
+  const player = players.find((row) => row.playerId === playerId);
+  if (!player) return;
+  if (entryType === 'buy_in') {
+    if (player.status === 'busted' || player.status === 'cashed_out') {
+      player.status = 'active';
+    }
+    return;
+  }
+  if (entryType === 'cash_out' && isFinal) {
+    player.status = amountCents === 0 ? 'busted' : 'cashed_out';
+  }
+}
+
+function pendingEntry(
+  gameId: string,
+  item: LiveOutboxItem,
+  body: LiveEntryInput
+): LiveEntry {
+  return {
+    id: `pending_${item.clientEventId}`,
+    gameId,
+    playerId: body.playerId,
+    entryType: body.entryType,
+    amountCents: body.amountCents,
+    toPlayerId: body.toPlayerId ?? null,
+    paymentMethod: body.paymentMethod ?? null,
+    isFinal: body.isFinal === true,
+    note: body.note ?? null,
+    clientEventId: item.clientEventId,
+    createdAt: item.createdAt,
+    createdBy: null,
+    voidedAt: null,
+    voidedBy: null,
+    voidReason: null,
+  };
 }

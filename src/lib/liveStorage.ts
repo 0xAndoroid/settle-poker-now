@@ -1,7 +1,7 @@
 import type { LiveOutboxRequest } from './liveApiClient';
 import type { LiveGameSnapshot } from './types';
 
-export type LiveOutboxStatus = 'pending' | 'syncing' | 'synced' | 'error';
+export type LiveOutboxStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'rejected';
 
 export interface LiveOutboxItem {
   clientEventId: string;
@@ -11,6 +11,123 @@ export interface LiveOutboxItem {
   attempts: number;
   status: LiveOutboxStatus;
   lastError: string | null;
+  resolvedId?: string;
+}
+
+export function isPending(item: LiveOutboxItem): boolean {
+  return item.status !== 'synced' && item.status !== 'rejected';
+}
+
+function localIds(item: LiveOutboxItem): string[] {
+  const id = `pending_${item.clientEventId}`;
+  return item.request.kind === 'busted_paid_host' ? [id, `${id}:payment`] : [id];
+}
+
+export function rejectDependencies(ids: Map<string, string | null>, item: LiveOutboxItem) {
+  for (const id of localIds(item)) ids.set(id, null);
+}
+
+export function pendingInDependencyOrder(items: ReadonlyArray<LiveOutboxItem>): LiveOutboxItem[] {
+  const pending = items.filter(isPending);
+  if (pending.length < 2) return pending;
+
+  // IndexedDB breaks timestamp ties by UUID, so an undo can precede its target.
+  const sources = new Map<string, LiveOutboxItem>();
+  for (const item of pending) {
+    for (const id of localIds(item)) sources.set(id, item);
+  }
+  const ordered: LiveOutboxItem[] = [];
+  const visited = new Set<LiveOutboxItem>();
+  const visit = (item: LiveOutboxItem) => {
+    if (visited.has(item)) return;
+    visited.add(item);
+    mapRequestIds(item.request, (id) => {
+      const source = sources.get(id);
+      if (source) visit(source);
+      return id;
+    });
+    ordered.push(item);
+  };
+  pending.forEach(visit);
+  return ordered;
+}
+
+export function resolvedIds(
+  items: ReadonlyArray<LiveOutboxItem>,
+  snapshot?: LiveGameSnapshot | null
+): Map<string, string | null> {
+  const ids = new Map<string, string | null>();
+  for (const item of items) {
+    if (item.status === 'rejected') rejectDependencies(ids, item);
+    else if (item.resolvedId) ids.set(`pending_${item.clientEventId}`, item.resolvedId);
+  }
+  if (!snapshot) return ids;
+  for (const event of snapshot.audit) {
+    if (event.action !== 'add_player' && event.action !== 'set_host') continue;
+    const payload = event.payload;
+    if (event.clientEventId && payload && typeof payload === 'object' &&
+        'playerId' in payload && typeof payload.playerId === 'string') {
+      ids.set(`pending_${event.clientEventId}`, payload.playerId);
+    }
+  }
+  for (const player of snapshot.players) {
+    if (player.clientEventId) ids.set(`pending_${player.clientEventId}`, player.playerId);
+  }
+  for (const entry of snapshot.entries) {
+    ids.set(`pending_${entry.clientEventId}`, entry.id);
+    if (entry.clientEventId.endsWith(':cashout')) {
+      ids.set(`pending_${entry.clientEventId.slice(0, -':cashout'.length)}`, entry.id);
+    }
+  }
+  return ids;
+}
+
+export function resolveOutboxRequest(
+  request: LiveOutboxRequest,
+  ids: ReadonlyMap<string, string | null>
+): { request: LiveOutboxRequest; state: 'pending' | 'rejected' | 'ready' } {
+  let pending = false;
+  let rejected = false;
+  const resolved = mapRequestIds(request, (id) => {
+    if (!id.startsWith('pending_')) return id;
+    const target = ids.get(id);
+    if (target === null) rejected = true;
+    if (target === undefined) pending = true;
+    return target ?? id;
+  });
+  return { request: resolved, state: rejected ? 'rejected' : pending ? 'pending' : 'ready' };
+}
+
+function mapRequestIds(
+  request: LiveOutboxRequest,
+  resolve: (id: string) => string
+): LiveOutboxRequest {
+  const targets = <T extends { playerId: string; toPlayerId?: string | null; finalBuyInId?: string | null }>(body: T) => ({
+    ...body,
+    playerId: resolve(body.playerId),
+    finalBuyInId: body.finalBuyInId ? resolve(body.finalBuyInId) : body.finalBuyInId,
+    toPlayerId: body.toPlayerId ? resolve(body.toPlayerId) : body.toPlayerId,
+  });
+  switch (request.kind) {
+    case 'patch_player':
+      return { ...request, playerId: resolve(request.playerId) };
+    case 'void_entry':
+      return { ...request, entryId: resolve(request.entryId) };
+    case 'add_entry':
+      return { ...request, body: targets(request.body) };
+    case 'busted_paid_host':
+      return { ...request, body: targets(request.body) };
+    case 'set_ledger_balancing': {
+      const { ledgerBalancing } = request.body;
+      if (ledgerBalancing.method !== 'player') return request;
+      return {
+        kind: request.kind,
+        body: { ledgerBalancing: { method: 'player', playerId: resolve(ledgerBalancing.playerId) } },
+      };
+    }
+    default:
+      return request;
+  }
 }
 
 interface SnapshotRecord {

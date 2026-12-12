@@ -13,6 +13,7 @@ import {
   OPTIONS_NO_CONTENT,
   errorResponse,
   jsonResponse,
+  mapMutationError,
   readActorLabel,
 } from '../../../lib/responses';
 
@@ -30,9 +31,16 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   const game = await loadGameRow(ctx.env.DB, gameId);
   if (!game) return errorResponse(404, `No game with id "${gameId}".`);
 
-  const updated = await unfinalizeGame(ctx.env.DB, {
-    gameId,
-    actorLabel: readActorLabel(ctx.request),
-  });
-  return jsonResponse({ game: updated }, { status: 200 });
+  try {
+    const updated = await unfinalizeGame(ctx.env.DB, {
+      gameId,
+      actorLabel: readActorLabel(ctx.request),
+      expectedUpdatedAt: Number(ctx.request.headers.get('X-Game-Updated-At') ?? game.updatedAt),
+    });
+    return jsonResponse({ game: updated }, { status: 200 });
+  } catch (err) {
+    const mapped = mapMutationError(err);
+    if (mapped) return mapped;
+    throw err;
+  }
 };

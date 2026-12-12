@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   OPTIMAL_PARTITION_LIMIT,
   buildSettlementPlan,
+  canonicalPayments,
   computePlan,
+  prepareImportedLedger,
   roundAdjustmentAmountsToDollars,
   roundLedgerRowsToDollars,
 } from './settle';
@@ -469,6 +471,50 @@ describe('optimal subset-sum partition — interaction with isolation rules', ()
 });
 
 describe('payment preferences — rail-safe routing', () => {
+  it('orders opaque proxy IDs and confirmed legs by code unit rather than language', () => {
+    const plan = buildSettlementPlan(
+      [balance('x', 'X', -100), balance('y', 'Y', 100), balance('a', 'A', 0), balance('Z', 'Z', 0)],
+      [],
+      [{ playerId: 'x', rail: 'venmo' }, { playerId: 'y', rail: 'zelle' }]
+    );
+    expect(canonicalPayments(plan.txns)).toEqual([['Z', 'y', 100, false], ['x', 'Z', 100, false]]);
+  });
+
+  it('combines a proxy payment with the amount owed to that proxy', () => {
+    const plan = buildSettlementPlan(
+      [balance('a', 'A', -20_000), balance('b', 'B', 12_000), balance('c', 'C', 8_000)],
+      [],
+      [{ playerId: 'a', rail: 'venmo' }, { playerId: 'b', rail: 'zelle' }]
+    );
+    expect(plan.txns).toEqual([
+      { fromId: 'a', toId: 'c', amountCents: 20_000 },
+      { fromId: 'c', toId: 'b', amountCents: 12_000 },
+    ]);
+  });
+
+  it('reports an incompatible private leg independently of a missing proxy', () => {
+    const plan = buildSettlementPlan(
+      [balance('a', 'A', -100), balance('b', 'B', 100), balance('c', 'C', -100), balance('d', 'D', 100)],
+      [{ playerId: 'a', counterpartId: 'b' }],
+      [
+        { playerId: 'a', rail: 'venmo' }, { playerId: 'b', rail: 'zelle' },
+        { playerId: 'c', rail: 'venmo' }, { playerId: 'd', rail: 'zelle' },
+      ]
+    );
+    expect(plan.paymentPreferenceStatus).toMatchObject({
+      applied: false, isolationConflict: true, reason: 'unbalanced',
+    });
+  });
+
+  it('does not label an incompatible forced payment as rail safe', () => {
+    const plan = buildSettlementPlan(
+      [balance('a', 'A', -10_000), balance('b', 'B', 6_000), balance('c', 'C', 4_000)],
+      [{ playerId: 'a', counterpartId: 'b' }],
+      [{ playerId: 'a', rail: 'venmo' }, { playerId: 'b', rail: 'zelle' }]
+    );
+    expect(plan.paymentPreferenceStatus.applied).toBe(false);
+  });
+
   it('routes Venmo-only ↔ Zelle-only payments through a both-capable proxy', () => {
     const balances = [
       balance('a', 'Andrew', -10000),
@@ -571,6 +617,31 @@ describe('payment preferences — rail-safe routing', () => {
 });
 
 describe('roundLedgerRowsToDollars', () => {
+  it('uses the largest original net when rounding creates a tie', () => {
+    const rows = [51, 50, 50, -149, -2].map((net, i) => row(String(i), String(i), net));
+    expect(roundLedgerRowsToDollars(rows).map((r) => r.netCents)).toEqual([100, 100, 100, -300, 0]);
+  });
+
+  it('does not make a winner pay when the residual exceeds their rounded win', () => {
+    const rows = [-100, 101, 50, 50, -49, -49, -3].map((net, i) => row(String(i), String(i), net));
+    const rounded = roundLedgerRowsToDollars(rows);
+    expect(rounded[1]!.netCents).toBeGreaterThanOrEqual(0);
+    expect(rounded.reduce((sum, r) => sum + r.netCents, 0)).toBe(0);
+  });
+
+  it('rounds two wins by one player together', () => {
+    const aliases = [{ playerId: 'x', aliasToPlayerId: 'a' }];
+    const ledger = prepareImportedLedger(
+      [row('x', 'X', 49), row('a', 'A', 49), row('b', 'B', -98)],
+      new Map([['x', 'a']]),
+      { method: 'winnings' },
+      true
+    );
+    expect(computePlan(ledger.rows, [], [], aliases).plan.txns).toEqual([
+      { fromId: 'b', toId: 'a', amountCents: 100 },
+    ]);
+  });
+
   it('rounds every net to a whole dollar and preserves a balanced sum', () => {
     const rows = [
       row('a', 'A', 5_250),

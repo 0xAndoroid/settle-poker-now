@@ -83,6 +83,16 @@ export interface SettlementTxn {
   forced?: boolean;
 }
 
+export type ConfirmedPayment = [fromId: string, toId: string, amountCents: number, forced: boolean];
+
+export interface LiveSettlementChoice {
+  expectedVersion: number;
+  roundToDollars: boolean;
+  force: boolean;
+  isolations: ReadonlyArray<IsolationRule>;
+  confirmedPayments: ConfirmedPayment[];
+}
+
 export type SettlementAlgorithm = 'optimal' | 'greedy' | 'greedy-fallback';
 
 export interface SettlementPlan {
@@ -101,6 +111,7 @@ export interface SettlementPlan {
   paymentPreferenceStatus: {
     applied: boolean;
     reason: 'none' | 'applied' | 'unbalanced';
+    isolationConflict?: boolean;
     venmoPlayerIds: string[];
     zellePlayerIds: string[];
   };
@@ -254,6 +265,7 @@ export interface LiveGame {
 
 export interface LivePlayer {
   gameId: string;
+  clientEventId?: string | null;
   playerId: string;
   name: string;
   isHost: boolean;
@@ -261,6 +273,22 @@ export interface LivePlayer {
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface LiveEntryInput {
+  playerId: string;
+  entryType: LiveEntryType;
+  amountCents: number;
+  toPlayerId?: string | null;
+  paymentMethod?: LivePaymentMethod | null;
+  isFinal?: boolean;
+  finalBuyInId?: string | null;
+  note?: string | null;
+  lossOffer?: {
+    gameId: string;
+    expectedVersion: number;
+    roundToDollars: boolean;
+  };
 }
 
 export interface LiveEntry {
@@ -370,6 +398,7 @@ export interface LiveFinalizationCheck {
 
 export interface LiveFinalizationValidation {
   ok: boolean;
+  gameComplete: boolean;
   checks: LiveFinalizationCheck[];
   errors: string[];
   warnings: string[];

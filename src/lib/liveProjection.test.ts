@@ -5,6 +5,7 @@ import {
   deriveLiveBankSummary,
   deriveLivePlayerSummaries,
   derivePriorPaymentAdjustments,
+  normalizeLiveIsolations,
   validateLiveFinalization,
 } from './liveProjection';
 import type { LiveGameSnapshot } from './types';
@@ -92,6 +93,28 @@ function entry(
 }
 
 describe('liveProjection', () => {
+  it('keeps the latest live rule when two pending and permanent IDs resolve to one payer', () => {
+    expect(normalizeLiveIsolations([
+      { playerId: 'pending_a', counterpartId: 'b' },
+      { playerId: 'a', counterpartId: 'pending_c' },
+    ], new Map([['pending_a', 'a'], ['pending_c', 'c']]))).toEqual([
+      { playerId: 'a', counterpartId: 'c' },
+    ]);
+  });
+
+  it('requires a new final after a rebuy while keeping the earlier cashout in the total', () => {
+    const snap = snapshot([
+      entry('e1', 'kevin', 'buy_in', 10_000),
+      entry('e2', 'kevin', 'cash_out', 9_000, { isFinal: true }),
+      entry('e3', 'kevin', 'buy_in', 5_000),
+    ]);
+    expect(validateLiveFinalization(snap).ok).toBe(false);
+    snap.entries.push(entry('e4', 'kevin', 'cash_out', 6_000, { isFinal: true }));
+    const final = validateLiveFinalization(snap);
+    expect(final.ok).toBe(true);
+    expect(final.rawRows.find((r) => r.playerId === 'kevin')?.buyOutCents).toBe(15_000);
+  });
+
   it('absorbs missing money in proportion to winnings', () => {
     const rows = [
       { playerId: 'a', nickname: 'A', buyInCents: 10_000, buyOutCents: 40_000, netCents: 30_000 },

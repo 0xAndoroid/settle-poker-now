@@ -13,7 +13,8 @@ import type { TickerItem } from './Masthead';
 import { useLiveGame } from '@/hooks/useLiveGame';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { deleteLiveGameRemote } from '@/lib/liveApiClient';
-import { clearLiveGameLocalState } from '@/lib/liveStorage';
+import { clearLiveGameLocalState, resolvedIds } from '@/lib/liveStorage';
+import { normalizeLiveIsolations } from '@/lib/liveProjection';
 import { formatDollars } from '@/lib/money';
 import { gamePath, navigate } from '@/lib/routing';
 import { errorMessage } from '@/lib/errors';
@@ -23,7 +24,7 @@ import {
   markRecentGameMissing,
   upsertRecentGame,
 } from '@/lib/recentGames';
-import type { IsolationRule } from '@/lib/types';
+import type { IsolationRule, LiveSettlementChoice } from '@/lib/types';
 
 interface LiveGameViewProps {
   gameId: string;
@@ -38,7 +39,13 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
   });
   const [finalizing, setFinalizing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [isolations, setIsolations] = useState<IsolationRule[]>([]);
+  const [roundToDollars, setRoundToDollars] = useState(true);
+  const [localRules, setIsolations] = useState<IsolationRule[]>([]);
+  const ids = useMemo(
+    () => resolvedIds(live.outboxItems, live.state.serverGame),
+    [live.outboxItems, live.state.serverGame]
+  );
+  const isolations = useMemo(() => normalizeLiveIsolations(localRules, ids), [localRules, ids]);
   const [activeTab, setActiveTab] = useState<LiveTabKey>('table');
   const recentVisitAtRef = useRef<number | null>(null);
   const recentSignatureRef = useRef<string | null>(null);
@@ -112,10 +119,10 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
   }, [bankIssues, gameId, live.pendingCount, onTickerChange, snapshot]);
 
   const handleFinalize = useCallback(
-    async (force: boolean, rules: IsolationRule[], roundToDollars: boolean) => {
+    async (choice: LiveSettlementChoice) => {
       setFinalizing(true);
       try {
-        const result = await live.finalize(force, rules, roundToDollars);
+        const result = await live.finalize(choice);
         if (result) {
           if (snapshot) {
             upsertRecentGame(
@@ -207,7 +214,9 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
     players: (
       <LivePlayersPanel
         snapshot={snapshot}
+        roundToDollars={roundToDollars}
         confirm={confirm}
+        onError={(message) => pushToast(message, 'error')}
         onAddPlayer={live.addPlayer}
         onUpdatePlayer={live.updatePlayer}
         onAddEntry={live.addEntry}
@@ -218,6 +227,7 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
     isolationRules: (
       <LiveIsolationRulesPanel
         snapshot={snapshot}
+        ids={ids}
         isolations={isolations}
         onChange={setIsolations}
       />
@@ -241,6 +251,8 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
     finalize: (
       <LiveFinalizePanel
         snapshot={snapshot}
+        roundToDollars={roundToDollars}
+        onRoundingChange={setRoundToDollars}
         pendingCount={live.pendingCount}
         finalizing={finalizing}
         isolations={isolations}

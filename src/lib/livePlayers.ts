@@ -1,4 +1,7 @@
-import type { LiveGameSnapshot, LivePlayer, LivePlayerSummary } from './types';
+import { compareIds } from './id';
+import { validateLiveFinalization } from './liveProjection';
+import { applyAdjustments } from './settle';
+import type { LiveEntryInput, LiveGameSnapshot, LivePlayer, LivePlayerSummary } from './types';
 
 function normalizePlayerName(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
@@ -25,7 +28,7 @@ export function activeLivePlayers(snapshot: LiveGameSnapshot): LivePlayer[] {
       (a, b) =>
         a.sortOrder - b.sortOrder ||
         a.name.localeCompare(b.name) ||
-        a.playerId.localeCompare(b.playerId)
+        compareIds(a.playerId, b.playerId)
     );
 }
 
@@ -43,15 +46,13 @@ export interface SendLossToHostOffer {
  * after a final cashout — which reactivates the player — withdraws the
  * offer until they are done playing again.
  *
- * The amount follows the `applyAdjustments` sign convention — a prior
- * payment raises the payer's effective net and lowers the recipient's — so
- *   outstanding = -(net + paidOut - received)
- * and the offer always equals the loss that settlement would still ask
- * this player to pay, not the raw table net.
+ * Keep offers in cents during play. Once all cashouts are final, the
+ * offer must match the selected settlement mode, including prior credits.
  */
 export function sendLossToHostOffer(
   snapshot: LiveGameSnapshot,
-  summary: LivePlayerSummary
+  summary: LivePlayerSummary,
+  roundToDollars = true
 ): SendLossToHostOffer | null {
   if (snapshot.game.status !== 'active') return null;
   const hostPlayerId = snapshot.game.hostPlayerId;
@@ -60,8 +61,25 @@ export function sendLossToHostOffer(
   if (!host || host.status === 'removed') return null;
   if (summary.status !== 'cashed_out' && summary.status !== 'busted') return null;
   if (!summary.hasFinalCashout) return null;
-  const outstandingCents =
-    -summary.netCents - summary.priorPaymentCents + summary.priorReceivedCents;
+  const ledger = validateLiveFinalization(snapshot, { roundToDollars });
+  let outstandingCents = -summary.netCents - summary.priorPaymentCents + summary.priorReceivedCents;
+  if (ledger.gameComplete) {
+    const balance = applyAdjustments(ledger.rows, ledger.adjustments)
+      .find((b) => b.playerId === summary.playerId);
+    if (!balance) return null;
+    outstandingCents = -balance.effectiveNetCents;
+  }
   if (outstandingCents <= 0) return null;
   return { hostPlayerId, hostName: host.name, amountCents: outstandingCents };
+}
+
+export function matchesLossOffer(snapshot: LiveGameSnapshot, entry: LiveEntryInput): boolean {
+  const offer = entry.lossOffer;
+  if (!offer || offer.gameId !== snapshot.game.id || offer.expectedVersion !== snapshot.game.version ||
+      typeof offer.roundToDollars !== 'boolean' || entry.entryType !== 'prior_payment') return false;
+  const player = snapshot.playerSummaries.find((p) => p.playerId === entry.playerId);
+  if (!player) return false;
+  const current = sendLossToHostOffer(snapshot, player, offer.roundToDollars);
+  return current !== null && current.hostPlayerId === entry.toPlayerId &&
+    current.amountCents === entry.amountCents;
 }

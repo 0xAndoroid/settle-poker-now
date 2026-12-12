@@ -5,12 +5,14 @@ import type { IsolationRule, LiveGameSnapshot } from '@/lib/types';
 
 interface LiveIsolationRulesPanelProps {
   snapshot: LiveGameSnapshot;
+  ids: ReadonlyMap<string, string | null>;
   isolations: IsolationRule[];
   onChange: (rules: IsolationRule[]) => void;
 }
 
 export function LiveIsolationRulesPanel({
   snapshot,
+  ids,
   isolations,
   onChange,
 }: LiveIsolationRulesPanelProps) {
@@ -19,8 +21,10 @@ export function LiveIsolationRulesPanel({
     () => new Map(players.map((player) => [player.playerId, player.name])),
     [players]
   );
-  const [playerId, setPlayerId] = useState('');
-  const [counterpartId, setCounterpartId] = useState('');
+  const [selectedPlayer, setPlayerId] = useState('');
+  const [selectedCounterpart, setCounterpartId] = useState('');
+  const playerId = ids.get(selectedPlayer) ?? selectedPlayer;
+  const counterpartId = ids.get(selectedCounterpart) ?? selectedCounterpart;
   const [error, setError] = useState<string | null>(null);
   const canAdd = players.length >= 2;
   const targetOptions = players.filter((player) => player.playerId !== playerId);

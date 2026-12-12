@@ -48,6 +48,25 @@ losses. Local choices are shared in the URL hash; live choices sync to every
 viewer. Finalization stores the selected method and corrected nets. Older
 finalized games retain their stored nets without inferring a balancing method.
 
+## Confirming payments
+
+Release the client and Functions together. The client sends the preview as
+`confirmedPayments`: one `[payerId, recipientId, amountCents, forced]` tuple
+per transfer, sorted by those fields in order. IDs use UTF-16 code unit
+order, independent of the browser's language. The server computes the plan
+from the ledger and checks it before writing. A malformed list returns 400.
+If a transfer changed, the server returns 409; refresh and review the plan.
+Older callers can omit the field, but then the server cannot check the
+result against the preview.
+
+The full-loss shortcut also checks the live table revision, host and amount
+in the selected rounding mode. A stale offer requires a new confirmation.
+Manually recorded prior payments do not use that shortcut.
+
+A queued final cashout records the buy-in it closes in `finalBuyInId`.
+Retries keep that ID, so a competing final followed by a rebuy requires
+a new cashout. Older requests without the ID cannot make this check.
+
 ## Stack
 
 - **Vite** + **React 19** + **TypeScript** (strict mode)

@@ -7,7 +7,7 @@
  */
 
 import { LiveNotFoundError, addBustedPaidHost, addLiveEntry } from '../../../lib/live-db';
-import type { LiveEntryType, LivePaymentMethod } from '../../../../src/lib/types';
+import type { LiveEntryInput, LiveEntryType, LivePaymentMethod } from '../../../../src/lib/types';
 import {
   OPTIONS_NO_CONTENT,
   errorResponse,
@@ -28,10 +28,12 @@ interface Body {
   action?: 'busted_paid_host';
   playerId?: string;
   entryType?: LiveEntryType;
+  lossOffer?: LiveEntryInput['lossOffer'];
   amountCents?: number;
   toPlayerId?: string | null;
   paymentMethod?: LivePaymentMethod | null;
   isFinal?: boolean;
+  finalBuyInId?: string | null;
   note?: string | null;
 }
 
@@ -48,6 +50,10 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   if (typeof body.amountCents !== 'number') {
     return errorResponse(400, 'amountCents is required.');
   }
+  if (body.lossOffer !== undefined &&
+      (body.action !== undefined || body.entryType !== 'prior_payment' || !Number.isSafeInteger(body.amountCents))) {
+    return errorResponse(400, 'Invalid loss payment.');
+  }
   if (body.action !== 'busted_paid_host' && typeof body.entryType !== 'string') {
     return errorResponse(400, 'entryType is required.');
   }
@@ -61,6 +67,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
             clientEventId,
             actorLabel,
             playerId: body.playerId,
+            finalBuyInId: body.finalBuyInId,
             amountCents: Math.trunc(body.amountCents),
             toPlayerId: body.toPlayerId ?? null,
             paymentMethod: body.paymentMethod ?? null,
@@ -71,7 +78,9 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
             clientEventId,
             actorLabel,
             playerId: body.playerId,
+            finalBuyInId: body.finalBuyInId,
             entryType: body.entryType as LiveEntryType,
+            lossOffer: body.lossOffer,
             amountCents: Math.trunc(body.amountCents),
             toPlayerId: body.toPlayerId ?? null,
             paymentMethod: body.paymentMethod ?? null,

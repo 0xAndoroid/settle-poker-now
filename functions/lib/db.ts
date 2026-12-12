@@ -8,8 +8,8 @@
  * Concurrency notes:
  *   - D1 is SQLite under the hood; multi-statement transactions go through
  *     `db.batch([...])` which executes atomically.
- *   - The settlement plan is re-derived after every mutation that affects
- *     adjustments or isolation rules. Existing `payments` rows are matched
+ *   - Only changes to the merged roster, effective balances or isolation
+ *     rules rebuild the plan. Existing `payments` rows are matched
  *     by (from_player_id, to_player_id, amount_cents) and their completion
  *     state is preserved across re-derivation.
  */
@@ -17,21 +17,19 @@
 import {
   applyAdjustments,
   buildSettlementPlan,
+  canonicalPayments,
   roundAdjustmentAmountsToDollars,
-  roundLedgerRowsToDollars,
+  prepareImportedLedger,
+  computePlan,
+  settlementInputs,
 } from '../../src/lib/settle';
-import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
+import { DEFAULT_LEDGER_BALANCING, parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
 import {
   buildCanonicalMap,
   canonicalize,
-  collapseAdjustments,
-  collapseIsolations,
-  collapseRows,
 } from '../../src/lib/aliases';
 import type {
-  Adjustment,
   AuditAction,
-  IsolationRule,
   LedgerRow,
   LedgerUnit,
   LedgerBalancing,
@@ -197,49 +195,19 @@ function rowToAudit(row: Record<string, unknown>): DbAuditEntry {
 
 
 export async function loadGame(db: D1Database, id: string): Promise<DbGameSnapshot | null> {
-  const game = await db
-    .prepare('SELECT * FROM games WHERE id = ?')
-    .bind(id)
-    .first<Record<string, unknown>>();
+  const [gameRes, playersRes, paymentsRes, adjustmentsRes, isolationsRes, aliasesRes, paymentMethodsRes, auditRes] =
+    await db.batch<Record<string, unknown>>([
+      db.prepare('SELECT * FROM games WHERE id = ?').bind(id),
+      db.prepare('SELECT * FROM players WHERE game_id = ?').bind(id),
+      db.prepare('SELECT * FROM payments WHERE game_id = ? ORDER BY position ASC').bind(id),
+      db.prepare('SELECT * FROM adjustments WHERE game_id = ? ORDER BY created_at ASC').bind(id),
+      db.prepare('SELECT * FROM isolation_rules WHERE game_id = ? ORDER BY created_at ASC, rowid').bind(id),
+      db.prepare('SELECT * FROM player_aliases WHERE game_id = ? ORDER BY created_at ASC').bind(id),
+      db.prepare('SELECT * FROM player_payment_methods WHERE game_id = ?').bind(id),
+      db.prepare('SELECT * FROM audit_log WHERE game_id = ? ORDER BY created_at DESC LIMIT 50').bind(id),
+    ]);
+  const game = gameRes.results[0];
   if (!game) return null;
-
-  const [
-    playersRes,
-    paymentsRes,
-    adjustmentsRes,
-    isolationsRes,
-    aliasesRes,
-    paymentMethodsRes,
-    auditRes,
-  ] = await Promise.all([
-    db.prepare('SELECT * FROM players WHERE game_id = ?').bind(id).all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM payments WHERE game_id = ? ORDER BY position ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM adjustments WHERE game_id = ? ORDER BY created_at ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM isolation_rules WHERE game_id = ? ORDER BY created_at ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM player_aliases WHERE game_id = ? ORDER BY created_at ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM player_payment_methods WHERE game_id = ?')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare(
-        'SELECT * FROM audit_log WHERE game_id = ? ORDER BY created_at DESC LIMIT 50'
-      )
-      .bind(id)
-      .all<Record<string, unknown>>(),
-  ]);
 
   return {
     game: rowToGame(game),
@@ -398,9 +366,7 @@ export async function createGame(
  *   2. Insert games (with `finalized_at` set), players, adjustments,
  *      isolations, aliases (canonicalized), payments (final plan), audit.
  *
- * The settlement plan is computed in-memory from the bundle — same pipeline
- * the client + server `rederivePlan` uses, so the persisted plan matches
- * what the user saw before clicking finalize. Validation:
+ * Uses the preview calculation on the freshly fetched ledger. Validation:
  *   - all adjustment / isolation / alias playerIds must exist in `rows`
  *   - aliases canonicalize-on-write (no chains, no cycles)
  *   - amounts > 0
@@ -414,7 +380,27 @@ export class CreateFinalizedValidationError extends Error {
   }
 }
 
+export function checkConfirmedPayments(
+  payments: ReadonlyArray<SettlementTxn | PersistedPayment>,
+  confirmed: unknown
+): void {
+  if (confirmed === undefined) return;
+  if (!Array.isArray(confirmed) || !confirmed.every((row) =>
+    Array.isArray(row) && row.length === 4 &&
+    typeof row[0] === 'string' && typeof row[1] === 'string' &&
+    Number.isSafeInteger(row[2]) && row[2] > 0 && typeof row[3] === 'boolean'
+  )) {
+    throw new CreateFinalizedValidationError('Invalid confirmed payment list.');
+  }
+  const actual = canonicalPayments(payments);
+  if (actual.length !== confirmed.length ||
+      actual.some((row, i) => row.some((value, j) => value !== confirmed[i][j]))) {
+    throw new ConflictError('Payments changed. Refresh and review the settlement before finalizing.');
+  }
+}
+
 export interface InsertFinalizedGameSnapshotInput {
+  confirmedPayments?: unknown;
   id?: string;
   roundToDollars?: boolean;
   sourceKind: SourceKind;
@@ -441,6 +427,7 @@ export async function createGameFinalized(
   db: D1Database,
   input: {
     pokernowGameId: string;
+    confirmedPayments?: unknown;
     sourceUnit: LedgerUnit;
     unitProvenance: UnitProvenance;
     startedAt: number | null;
@@ -466,19 +453,25 @@ export async function createGameFinalized(
   )) {
     throw new CreateFinalizedValidationError('Select a player in the ledger to absorb the discrepancy.');
   }
-  const balanced = balanceFinalLedgerRows(input.rows, ledgerBalancing);
+  const balanced = prepareImportedLedger(
+    input.rows,
+    buildCanonicalMap(input.aliases),
+    ledgerBalancing,
+    input.roundToDollars === true
+  );
   if (balanced.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0) {
     throw new CreateFinalizedValidationError('The selected balancing method cannot absorb the discrepancy.');
   }
   return insertFinalizedGameSnapshot(db, {
     sourceKind: 'pokernow',
     sourceRef: input.pokernowGameId,
+    confirmedPayments: input.confirmedPayments,
     sourceUnit: input.sourceUnit,
     unitProvenance: input.unitProvenance,
     startedAt: input.startedAt,
     endedAt: input.endedAt,
     rows: balanced.rows,
-    ledgerBalancing,
+    ledgerBalancing: balanced.balancing,
     adjustments: input.adjustments,
     roundToDollars: input.roundToDollars,
     isolations: input.isolations,
@@ -491,9 +484,14 @@ export async function createGameFinalized(
 
 export async function insertFinalizedGameSnapshot(
   db: D1Database,
-  input: InsertFinalizedGameSnapshotInput
+  input: InsertFinalizedGameSnapshotInput,
+  live?: {
+    when: WriteCondition;
+    finish: (id: string) => D1PreparedStatement[];
+  }
 ): Promise<DbGameSnapshot> {
-  const rows = input.roundToDollars ? roundLedgerRowsToDollars(input.rows) : input.rows;
+  const when = live?.when ?? { sql: '1', values: [] };
+  const rows = input.rows;
   const playerIds = new Set(rows.map((r) => r.playerId));
   for (const a of input.adjustments) {
     if (!playerIds.has(a.fromPlayerId) || !playerIds.has(a.toPlayerId)) {
@@ -515,6 +513,7 @@ export async function insertFinalizedGameSnapshot(
   const adjustments = input.roundToDollars
     ? roundAdjustmentAmountsToDollars(input.adjustments)
     : input.adjustments;
+  const byPlayer = new Map<string, string>();
   for (const r of input.isolations) {
     if (!playerIds.has(r.playerId) || !playerIds.has(r.counterpartId)) {
       throw new CreateFinalizedValidationError(
@@ -526,7 +525,9 @@ export async function insertFinalizedGameSnapshot(
         'Player cannot be isolated to themselves.'
       );
     }
+    if (!byPlayer.has(r.playerId)) byPlayer.set(r.playerId, r.counterpartId);
   }
+  const isolations = Array.from(byPlayer, ([playerId, counterpartId]) => ({ playerId, counterpartId }));
   const paymentPreferences = input.paymentPreferences ?? [];
   const seenPaymentPreferencePlayers = new Set<string>();
   for (const preference of paymentPreferences) {
@@ -577,34 +578,21 @@ export async function insertFinalizedGameSnapshot(
     canonAliases.push({ playerId: src, aliasToPlayerId: target });
   }
 
-  const canonicalMap = buildCanonicalMap(canonAliases);
-  const collapsedRows = collapseRows(rows, canonicalMap);
-  const collapsedAdjustments = collapseAdjustments(
+  const { plan } = computePlan(
+    [...rows],
     adjustments.map((a, i) => ({
       id: `seed_${i}`,
       fromId: a.fromPlayerId,
       toId: a.toPlayerId,
       amountCents: a.amountCents,
     })),
-    canonicalMap
-  );
-  const { rules: collapsedIsolations } = collapseIsolations(input.isolations, canonicalMap);
-  const collapsedPaymentPreferences: PaymentPreference[] = [];
-  const seenCollapsedPaymentPreferencePlayers = new Set<string>();
-  for (const preference of paymentPreferences) {
-    const playerId = canonicalMap.get(preference.playerId) ?? preference.playerId;
-    if (seenCollapsedPaymentPreferencePlayers.has(playerId)) continue;
-    seenCollapsedPaymentPreferencePlayers.add(playerId);
-    collapsedPaymentPreferences.push({ playerId, rail: preference.rail });
-  }
-  const balances = applyAdjustments(collapsedRows, collapsedAdjustments);
-  const plan = buildSettlementPlan(
-    balances,
-    collapsedIsolations,
-    collapsedPaymentPreferences
+    isolations,
+    canonAliases,
+    paymentPreferences
   );
 
   const now = Date.now();
+  checkConfirmedPayments(plan.txns, input.confirmedPayments);
   const maxAttempts = input.id ? 5 : 4;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const id = attempt === 0 && input.id ? input.id : newGameSlug();
@@ -615,7 +603,7 @@ export async function insertFinalizedGameSnapshot(
         .prepare(
           `INSERT INTO games
             (id, pokernow_game_id, source_kind, source_unit, unit_provenance, started_at, ended_at, created_at, updated_at, finalized_at, finalized_by, note, ledger_balancing)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
         )
         .bind(
           id,
@@ -630,7 +618,8 @@ export async function insertFinalizedGameSnapshot(
           now,
           input.actorLabel,
           normalizeNote(input.note ?? null),
-          input.ledgerBalancing ? JSON.stringify(input.ledgerBalancing) : null
+          input.ledgerBalancing ? JSON.stringify(input.ledgerBalancing) : null,
+          ...when.values
         )
     );
 
@@ -639,7 +628,7 @@ export async function insertFinalizedGameSnapshot(
         db
           .prepare(
             `INSERT INTO players (game_id, player_id, nickname, net_cents, buy_in_cents, buy_out_cents)
-             VALUES (?, ?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
           )
           .bind(
             id,
@@ -647,7 +636,8 @@ export async function insertFinalizedGameSnapshot(
             row.nickname,
             row.netCents,
             row.buyInCents,
-            row.buyOutCents
+            row.buyOutCents,
+            ...when.values
           )
       );
     }
@@ -657,7 +647,7 @@ export async function insertFinalizedGameSnapshot(
         db
           .prepare(
             `INSERT INTO adjustments (id, game_id, from_player_id, to_player_id, amount_cents, created_at, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
           )
           .bind(
             newId('a_'),
@@ -666,22 +656,20 @@ export async function insertFinalizedGameSnapshot(
             a.toPlayerId,
             a.amountCents,
             now,
-            input.actorLabel
+            input.actorLabel,
+            ...when.values
           )
       );
     }
 
-    const seenIso = new Set<string>();
-    for (const r of input.isolations) {
-      if (seenIso.has(r.playerId)) continue;
-      seenIso.add(r.playerId);
+    for (const r of isolations) {
       stmts.push(
         db
           .prepare(
             `INSERT INTO isolation_rules (game_id, player_id, counterpart_id, created_at)
-             VALUES (?, ?, ?, ?)`
+             SELECT ?, ?, ?, ? WHERE ${when.sql}`
           )
-          .bind(id, r.playerId, r.counterpartId, now)
+          .bind(id, r.playerId, r.counterpartId, now, ...when.values)
       );
     }
 
@@ -690,9 +678,9 @@ export async function insertFinalizedGameSnapshot(
         db
           .prepare(
             `INSERT INTO player_aliases (game_id, player_id, alias_to_player_id, created_at, created_by)
-             VALUES (?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ? WHERE ${when.sql}`
           )
-          .bind(id, a.playerId, a.aliasToPlayerId, now, input.actorLabel)
+          .bind(id, a.playerId, a.aliasToPlayerId, now, input.actorLabel, ...when.values)
       );
     }
 
@@ -703,7 +691,7 @@ export async function insertFinalizedGameSnapshot(
           .prepare(
             `INSERT INTO payments
               (id, game_id, from_player_id, to_player_id, amount_cents, forced, position, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
           )
           .bind(
             newId('p_'),
@@ -713,7 +701,8 @@ export async function insertFinalizedGameSnapshot(
             txn.amountCents,
             txn.forced ? 1 : 0,
             position++,
-            now
+            now,
+            ...when.values
           )
       );
     }
@@ -730,14 +719,14 @@ export async function insertFinalizedGameSnapshot(
           unitProvenance: input.unitProvenance,
           playerCount: rows.length,
           adjustmentCount: adjustments.length,
-          isolationCount: seenIso.size,
+          isolationCount: isolations.length,
           aliasCount: canonAliases.length,
           paymentPreferenceCount: paymentPreferences.length,
           paymentCount: plan.txns.length,
           finalizedAtCreate: true,
         },
         createdAt: now,
-      })
+      }, when)
     );
     stmts.push(
       auditStmt(db, {
@@ -746,11 +735,13 @@ export async function insertFinalizedGameSnapshot(
         actorLabel: input.actorLabel,
         payload: { atCreate: true },
         createdAt: now,
-      })
+      }, when)
     );
 
+    if (live) stmts.push(...live.finish(id));
     try {
-      await db.batch(stmts);
+      const [created] = await db.batch(stmts);
+      if (!created.meta.changes) throw new ConflictError('Live game changed. Review the latest settlement.');
     } catch (err) {
       const message = (err as Error).message ?? '';
       if (/UNIQUE.*games\.id/i.test(message) || /UNIQUE.*PRIMARY/i.test(message)) {
@@ -789,37 +780,28 @@ export async function setPaymentCompleted(
   }
 ): Promise<DbGameSnapshot | null> {
   const now = Date.now();
-  const existing = await db
-    .prepare('SELECT id FROM payments WHERE id = ? AND game_id = ?')
-    .bind(args.paymentId, args.gameId)
-    .first<Record<string, unknown>>();
-  if (!existing) return null;
-
-  const update = args.completed
-    ? db
-        .prepare(
-          `UPDATE payments SET completed_at = ?, completed_by = ? WHERE id = ? AND game_id = ?`
-        )
-        .bind(now, args.actorLabel, args.paymentId, args.gameId)
-    : db
-        .prepare(
-          `UPDATE payments SET completed_at = NULL, completed_by = NULL WHERE id = ? AND game_id = ?`
-        )
-        .bind(args.paymentId, args.gameId);
-
-  await db.batch([
-    update,
-    db
-      .prepare('UPDATE games SET updated_at = ? WHERE id = ?')
-      .bind(now, args.gameId),
+  const [update] = await db.batch([
+    db.prepare(
+      'UPDATE payments SET completed_at = ?, completed_by = ? WHERE id = ? AND game_id = ?'
+    ).bind(
+      args.completed ? now : null,
+      args.completed ? args.actorLabel : null,
+      args.paymentId,
+      args.gameId
+    ),
     auditStmt(db, {
       gameId: args.gameId,
       action: args.completed ? 'complete_payment' : 'reopen_payment',
       actorLabel: args.actorLabel,
       payload: { paymentId: args.paymentId },
       createdAt: now,
-    }),
+    }, { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ? AND game_id = ?)', values: [args.paymentId, args.gameId] }),
+    db.prepare(
+      `UPDATE games SET updated_at = MAX(updated_at + 1, ?) WHERE id = ?
+       AND EXISTS (SELECT 1 FROM payments WHERE id = ? AND game_id = ?)`
+    ).bind(now, args.gameId, args.paymentId, args.gameId),
   ]);
+  if (!update.meta.changes) return null;
 
   const refreshed = await loadGame(db, args.gameId);
   if (!refreshed) {
@@ -842,24 +824,23 @@ export async function addAdjustment(
     actorLabel: string | null;
   }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
   const now = Date.now();
   const adjId = newId('a_');
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO adjustments (id, game_id, from_player_id, to_player_id, amount_cents, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        adjId,
-        args.gameId,
-        args.fromPlayerId,
-        args.toPlayerId,
-        args.amountCents,
-        now,
-        args.actorLabel
-      ),
+  const adjustments = [...snap.adjustments, {
+    id: adjId,
+    fromPlayerId: args.fromPlayerId,
+    toPlayerId: args.toPlayerId,
+    amountCents: args.amountCents,
+    createdBy: args.actorLabel,
+    createdAt: now,
+  }];
+  return commitEdit(db, snap, when, { adjustments }, [
+    db.prepare(
+      `INSERT INTO adjustments (id, game_id, from_player_id, to_player_id, amount_cents, created_at, created_by)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
+    ).bind(adjId, args.gameId, args.fromPlayerId, args.toPlayerId, args.amountCents, now, args.actorLabel, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'add_adjustment',
@@ -871,30 +852,29 @@ export async function addAdjustment(
         amountCents: args.amountCents,
       },
       createdAt: now,
-    }),
+    }, when),
   ]);
-  return rederivePlan(db, args.gameId);
 }
 
 export async function removeAdjustment(
   db: D1Database,
   args: { gameId: string; adjustmentId: string; actorLabel: string | null }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare('DELETE FROM adjustments WHERE id = ? AND game_id = ?')
-      .bind(args.adjustmentId, args.gameId),
+  const adjustments = snap.adjustments.filter((a) => a.id !== args.adjustmentId);
+  return commitEdit(db, snap, when, { adjustments }, [
+    db.prepare(`DELETE FROM adjustments WHERE id = ? AND game_id = ? AND ${when.sql}`)
+      .bind(args.adjustmentId, args.gameId, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'remove_adjustment',
       actorLabel: args.actorLabel,
       payload: { adjustmentId: args.adjustmentId },
       createdAt: now,
-    }),
+    }, when),
   ]);
-  return rederivePlan(db, args.gameId);
 }
 
 export async function setIsolation(
@@ -906,16 +886,23 @@ export async function setIsolation(
     actorLabel: string | null;
   }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
-  const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO isolation_rules (game_id, player_id, counterpart_id, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(game_id, player_id) DO UPDATE SET counterpart_id = excluded.counterpart_id, created_at = excluded.created_at`
-      )
-      .bind(args.gameId, args.playerId, args.counterpartId, now),
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
+  const now = Math.max(Date.now(), snap.game.updatedAt + 1);
+  const existing = snap.isolations.find((r) => r.playerId === args.playerId);
+  const isolations = existing?.counterpartId === args.counterpartId
+    ? snap.isolations
+    : [
+        ...snap.isolations.filter((r) => r.playerId !== args.playerId),
+        { playerId: args.playerId, counterpartId: args.counterpartId, createdAt: now },
+      ];
+  return commitEdit(db, snap, when, { isolations }, [
+    db.prepare(
+      `INSERT INTO isolation_rules (game_id, player_id, counterpart_id, created_at)
+       SELECT ?, ?, ?, ? WHERE ${when.sql}
+       ON CONFLICT(game_id, player_id) DO UPDATE SET counterpart_id = excluded.counterpart_id, created_at = excluded.created_at
+       WHERE counterpart_id <> excluded.counterpart_id`
+    ).bind(args.gameId, args.playerId, args.counterpartId, now, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'set_isolation',
@@ -925,30 +912,29 @@ export async function setIsolation(
         counterpartId: args.counterpartId,
       },
       createdAt: now,
-    }),
+    }, when),
   ]);
-  return rederivePlan(db, args.gameId);
 }
 
 export async function clearIsolation(
   db: D1Database,
   args: { gameId: string; playerId: string; actorLabel: string | null }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare('DELETE FROM isolation_rules WHERE game_id = ? AND player_id = ?')
-      .bind(args.gameId, args.playerId),
+  const isolations = snap.isolations.filter((r) => r.playerId !== args.playerId);
+  return commitEdit(db, snap, when, { isolations }, [
+    db.prepare(`DELETE FROM isolation_rules WHERE game_id = ? AND player_id = ? AND ${when.sql}`)
+      .bind(args.gameId, args.playerId, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'clear_isolation',
       actorLabel: args.actorLabel,
       payload: { playerId: args.playerId },
       createdAt: now,
-    }),
+    }, when),
   ]);
-  return rederivePlan(db, args.gameId);
 }
 
 
@@ -981,16 +967,12 @@ export async function addAlias(
     actorLabel: string | null;
   }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
   if (args.playerId === args.aliasToPlayerId) {
     throw new AliasValidationError(
       'A player cannot be aliased to themselves.'
     );
-  }
-
-  const snap = await loadGame(db, args.gameId);
-  if (!snap) {
-    throw new AliasValidationError(`No game with id "${args.gameId}".`);
   }
 
   const playerIds = new Set(snap.players.map((p) => p.playerId));
@@ -1026,23 +1008,23 @@ export async function addAlias(
   }
 
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO player_aliases (game_id, player_id, alias_to_player_id, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(game_id, player_id) DO UPDATE SET
-           alias_to_player_id = excluded.alias_to_player_id,
-           created_at = excluded.created_at,
-           created_by = excluded.created_by`
-      )
-      .bind(
-        args.gameId,
-        args.playerId,
-        canonicalTarget,
-        now,
-        args.actorLabel
-      ),
+  const aliases = snap.aliases.filter((a) => a.playerId !== args.playerId);
+  aliases.push({
+    playerId: args.playerId,
+    aliasToPlayerId: canonicalTarget,
+    createdAt: now,
+    createdBy: args.actorLabel,
+  });
+  return commitEdit(db, snap, when, { aliases }, [
+    db.prepare(
+      `INSERT INTO player_aliases (game_id, player_id, alias_to_player_id, created_at, created_by)
+       SELECT ?, ?, ?, ?, ? WHERE ${when.sql}
+       ON CONFLICT(game_id, player_id) DO UPDATE SET
+         alias_to_player_id = excluded.alias_to_player_id,
+         created_at = excluded.created_at,
+         created_by = excluded.created_by
+       WHERE alias_to_player_id <> excluded.alias_to_player_id`
+    ).bind(args.gameId, args.playerId, canonicalTarget, now, args.actorLabel, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'add_alias',
@@ -1053,33 +1035,29 @@ export async function addAlias(
         requestedTarget: args.aliasToPlayerId,
       },
       createdAt: now,
-    }),
+    }, when),
   ]);
-
-  return rederivePlan(db, args.gameId);
 }
 
 export async function removeAlias(
   db: D1Database,
   args: { gameId: string; playerId: string; actorLabel: string | null }
 ): Promise<DbGameSnapshot> {
-  await ensureUnlocked(db, args.gameId);
+  const snap = await loadUnlockedGame(db, args.gameId);
+  const when = unchanged(snap.game);
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        'DELETE FROM player_aliases WHERE game_id = ? AND player_id = ?'
-      )
-      .bind(args.gameId, args.playerId),
+  const aliases = snap.aliases.filter((a) => a.playerId !== args.playerId);
+  return commitEdit(db, snap, when, { aliases }, [
+    db.prepare(`DELETE FROM player_aliases WHERE game_id = ? AND player_id = ? AND ${when.sql}`)
+      .bind(args.gameId, args.playerId, ...when.values),
     auditStmt(db, {
       gameId: args.gameId,
       action: 'remove_alias',
       actorLabel: args.actorLabel,
       payload: { playerId: args.playerId },
       createdAt: now,
-    }),
+    }, when),
   ]);
-  return rederivePlan(db, args.gameId);
 }
 
 
@@ -1090,108 +1068,73 @@ export class LockedError extends Error {
   }
 }
 
-/**
- * Throws `LockedError` if the game is finalized. Used at the top of
- * structural mutations (adjustments / isolations / aliases) — note we
- * deliberately do NOT call this from `setPaymentCompleted` (marking
- * payments survives finalization by design) or `setPaymentMethods`
- * (a per-user UX setting, not a game-state mutation).
- */
-export async function ensureUnlocked(
-  db: D1Database,
-  gameId: string
-): Promise<DbGame> {
-  const game = await loadGameRow(db, gameId);
-  if (!game) {
-    throw new LockedError(`No game with id "${gameId}".`);
+async function loadUnlockedGame(db: D1Database, gameId: string): Promise<DbGameSnapshot> {
+  const snap = await loadGame(db, gameId);
+  if (!snap) throw new LockedError(`No game with id "${gameId}".`);
+  if (snap.game.finalizedAt !== null) {
+    throw new LockedError('Game is finalized (locked). Unfinalize first to make structural edits.');
   }
-  if (game.finalizedAt !== null) {
-    throw new LockedError(
-      `Game is finalized (locked). Unfinalize first to make structural edits.`
-    );
-  }
-  return game;
-}
-
-/**
- * Mark the game as finalized. Idempotent — re-finalizing an already
- * finalized game is a no-op (returns the current snapshot, no audit
- * entry). Returns the full snapshot for client authoritative-replace.
- */
-export async function finalizeGame(
-  db: D1Database,
-  args: { gameId: string; actorLabel: string | null }
-): Promise<DbGameSnapshot> {
-  const game = await loadGameRow(db, args.gameId);
-  if (!game) {
-    throw new LockedError(`No game with id "${args.gameId}".`);
-  }
-  if (game.finalizedAt !== null) {
-    const snap = await loadGame(db, args.gameId);
-    if (!snap) throw new Error('Game vanished mid-finalize');
-    return snap;
-  }
-  const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        'UPDATE games SET finalized_at = ?, finalized_by = ?, updated_at = ? WHERE id = ?'
-      )
-      .bind(now, args.actorLabel, now, args.gameId),
-    auditStmt(db, {
-      gameId: args.gameId,
-      action: 'finalize',
-      actorLabel: args.actorLabel,
-      payload: {},
-      createdAt: now,
-    }),
-  ]);
-  const snap = await loadGame(db, args.gameId);
-  if (!snap) throw new Error('Game vanished mid-finalize');
   return snap;
 }
 
-/**
- * Reverse the finalize lock. Idempotent — unfinalizing a not-finalized
- * game is a no-op. Audit entry recorded so a friend can later see who
- * unlocked.
- */
-export async function unfinalizeGame(
+function unchanged(game: DbGame): WriteCondition {
+  return {
+    sql: 'EXISTS (SELECT 1 FROM games WHERE id = ? AND updated_at = ? AND finalized_at IS ?)',
+    values: [game.id, game.updatedAt, game.finalizedAt],
+  };
+}
+
+interface LockArgs {
+  gameId: string;
+  actorLabel: string | null;
+  expectedUpdatedAt?: number;
+  confirmedPayments?: unknown;
+}
+
+export function finalizeGame(db: D1Database, args: LockArgs): Promise<DbGameSnapshot> {
+  return setGameLock(db, args, true);
+}
+
+export function unfinalizeGame(db: D1Database, args: LockArgs): Promise<DbGameSnapshot> {
+  return setGameLock(db, args, false);
+}
+
+async function setGameLock(
   db: D1Database,
-  args: { gameId: string; actorLabel: string | null }
+  args: LockArgs,
+  lock: boolean
 ): Promise<DbGameSnapshot> {
-  const game = await loadGameRow(db, args.gameId);
-  if (!game) {
-    throw new LockedError(`No game with id "${args.gameId}".`);
+  const current = await loadGame(db, args.gameId);
+  if (!current) throw new LockedError(`No game with id "${args.gameId}".`);
+  const { game } = current;
+  if (lock) checkConfirmedPayments(current.payments, args.confirmedPayments);
+  if ((game.finalizedAt !== null) === lock) return current;
+  if (args.expectedUpdatedAt !== undefined && game.updatedAt !== args.expectedUpdatedAt) {
+    throw new ConflictError('The game changed. Review the latest settlement.');
   }
-  if (game.finalizedAt === null) {
-    const snap = await loadGame(db, args.gameId);
-    if (!snap) throw new Error('Game vanished mid-unfinalize');
-    return snap;
-  }
+  const when = unchanged(game);
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        'UPDATE games SET finalized_at = NULL, finalized_by = NULL, updated_at = ? WHERE id = ?'
-      )
-      .bind(now, args.gameId),
+  const [, update] = await db.batch([
     auditStmt(db, {
       gameId: args.gameId,
-      action: 'unfinalize',
+      action: lock ? 'finalize' : 'unfinalize',
       actorLabel: args.actorLabel,
-      payload: {
+      payload: lock ? {} : {
         previouslyFinalizedAt: game.finalizedAt,
         previouslyFinalizedBy: game.finalizedBy,
       },
       createdAt: now,
-    }),
+    }, when),
+    db.prepare(
+      `UPDATE games SET finalized_at = ?, finalized_by = ?, updated_at = MAX(updated_at + 1, ?)
+       WHERE id = ? AND ${when.sql}`
+    ).bind(lock ? now : null, lock ? args.actorLabel : null, now, args.gameId, ...when.values),
   ]);
-  const snap = await loadGame(db, args.gameId);
-  if (!snap) throw new Error('Game vanished mid-unfinalize');
-  return snap;
+  if (!update.meta.changes) throw new ConflictError('The game changed. Review the latest settlement.');
+  const saved = await loadGame(db, args.gameId);
+  if (!saved) throw new Error('Game vanished during lock change');
+  return saved;
 }
-
 
 export class PaymentMethodValidationError extends Error {
   constructor(message: string) {
@@ -1261,7 +1204,7 @@ export async function setPaymentMethods(
         args.actorLabel
       ),
     db
-      .prepare('UPDATE games SET updated_at = ? WHERE id = ?')
+      .prepare('UPDATE games SET updated_at = MAX(updated_at + 1, ?) WHERE id = ?')
       .bind(now, args.gameId),
     auditStmt(db, {
       gameId: args.gameId,
@@ -1301,7 +1244,7 @@ export async function setGameNote(
   const now = Date.now();
   await db.batch([
     db
-      .prepare('UPDATE games SET note = ?, updated_at = ? WHERE id = ?')
+      .prepare('UPDATE games SET note = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = ?')
       .bind(next, now, args.gameId),
     auditStmt(db, {
       gameId: args.gameId,
@@ -1320,96 +1263,104 @@ export async function setGameNote(
 }
 
 
-/**
- * Recompute the settlement plan after a structural mutation (adjustment or
- * isolation rule change). The strategy:
- *   1. Pull current players + adjustments + isolation rules.
- *   2. Run `buildSettlementPlan` to get the canonical txn list.
- *   3. Diff against existing payments by (from, to, amount): unchanged
- *      txns inherit their completion state; new ones start as pending;
- *      payments that no longer exist in the plan are deleted.
- *   4. Atomically replace the payments table for this game.
- */
-async function rederivePlan(db: D1Database, gameId: string): Promise<DbGameSnapshot> {
-  const snap = await loadGame(db, gameId);
-  if (!snap) {
-    throw new Error(`Game ${gameId} disappeared mid-mutation`);
+async function commitEdit(
+  db: D1Database,
+  original: DbGameSnapshot,
+  when: WriteCondition,
+  changes: Partial<Pick<DbGameSnapshot, 'adjustments' | 'isolations' | 'aliases'>>,
+  stmts: D1PreparedStatement[]
+): Promise<DbGameSnapshot> {
+  const gameId = original.game.id;
+  const rows = original.players.map((p) => ({
+    ...p,
+    buyInCents: p.buyInCents ?? 0,
+    buyOutCents: p.buyOutCents ?? 0,
+  }));
+  const inputs = (snap: DbGameSnapshot) => settlementInputs(
+    rows,
+    snap.adjustments.map((a) => ({
+      id: a.id,
+      fromId: a.fromPlayerId,
+      toId: a.toPlayerId,
+      amountCents: a.amountCents,
+    })),
+    snap.isolations,
+    snap.aliases
+  );
+  const previous = inputs(original);
+  const { canonical, rules, balances } = inputs({ ...original, ...changes });
+  const nets = new Map(previous.balances.map((b) => [b.playerId, b.effectiveNetCents]));
+  const targets = new Map(previous.rules.map((r) => [r.playerId, r.counterpartId]));
+  // Games store the routes, but not the rail preferences needed to reconstruct them.
+  const rebuild = balances.length !== nets.size ||
+    balances.some((b) => nets.get(b.playerId) !== b.effectiveNetCents) ||
+    rules.length !== targets.size ||
+    rules.some((r) => targets.get(r.playerId) !== r.counterpartId);
+  if (rebuild) {
+    const plan = buildSettlementPlan(balances, rules);
+    stmts.push(...replacePayments(db, gameId, plan, original.payments, canonical, when));
   }
-
-  const canonical = buildCanonicalMap(snap.aliases);
-
-  const rawRows: LedgerRow[] = snap.players.map((p) => ({
-    playerId: p.playerId,
-    nickname: p.nickname,
-    netCents: p.netCents,
-    buyInCents: 0,
-    buyOutCents: 0,
-  }));
-
-  const rawAdjustments: Adjustment[] = snap.adjustments.map((a) => ({
-    id: a.id,
-    fromId: a.fromPlayerId,
-    toId: a.toPlayerId,
-    amountCents: a.amountCents,
-  }));
-
-  const rawIsolations: IsolationRule[] = snap.isolations.map((i) => ({
-    playerId: i.playerId,
-    counterpartId: i.counterpartId,
-  }));
-
-  const ledgerRows = collapseRows(rawRows, canonical);
-  const adjustments = collapseAdjustments(rawAdjustments, canonical);
-  const { rules: isolations } = collapseIsolations(rawIsolations, canonical);
-
-  const balances = applyAdjustments(ledgerRows, adjustments);
-  const plan = buildSettlementPlan(balances, isolations);
-
-  await replacePayments(db, gameId, plan, snap.payments, canonical);
+  // Every statement checks the same revision. Advance it last, including for same-ms edits.
+  stmts.push(db.prepare(
+    `UPDATE games SET updated_at = MAX(updated_at + 1, ?) WHERE id = ? AND ${when.sql}`
+  ).bind(Date.now(), gameId, ...when.values));
+  const results = await db.batch(stmts);
   const refreshed = await loadGame(db, gameId);
-  if (!refreshed) throw new Error('Game vanished after re-derivation');
+  if (!refreshed) throw new Error('Game vanished after edit');
+  if (!results.at(-1)?.meta.changes) {
+    if (refreshed.game.finalizedAt !== null) throw new LockedError('Game is finalized (locked).');
+    throw new ConflictError('The game changed. Reload before editing.');
+  }
   return refreshed;
 }
 
-function txnKey(t: Pick<SettlementTxn, 'fromId' | 'toId' | 'amountCents'>): string {
-  return `${t.fromId}|${t.toId}|${t.amountCents}`;
+export class ConflictError extends Error {
+  override name = 'ConflictError';
 }
 
-async function replacePayments(
+function txnKey(fromId: string, toId: string, amountCents: number): string {
+  return JSON.stringify([fromId, toId, amountCents]);
+}
+
+function replacePayments(
   db: D1Database,
   gameId: string,
   plan: SettlementPlan,
   oldPayments: DbPayment[],
-  canonical: ReadonlyMap<string, string>
-): Promise<void> {
-  // Build a lookup from key → first matching old payment so we can preserve
-  // completion state. We canonicalize the old payment ids through the
-  // current alias map first, otherwise an alias addition would invalidate
-  // every key (the new plan uses canonical ids; the old payments still
-  // hold pre-collapse ids).
-  const canonicalOf = (id: string) => canonical.get(id) ?? id;
-  const oldByKey = new Map<string, DbPayment[]>();
+  canonical: ReadonlyMap<string, string>,
+  when: WriteCondition
+): D1PreparedStatement[] {
+  const slots = new Map<string, number[]>();
+  plan.txns.forEach((txn, position) => {
+    const key = txnKey(txn.fromId, txn.toId, txn.amountCents);
+    const positions = slots.get(key) ?? [];
+    positions.push(position);
+    slots.set(key, positions);
+  });
+
+  const matches: (DbPayment | undefined)[] = [];
+  const reserve = (payment: DbPayment, fromId: string, toId: string) => {
+    const position = slots.get(txnKey(fromId, toId, payment.amountCents))?.shift();
+    if (position === undefined) return false;
+    matches[position] = payment;
+    return true;
+  };
+  // An alias can collide with an unchanged payment, whether paid or still open.
+  const remaining: DbPayment[] = [];
   for (const p of oldPayments) {
-    const key = txnKey({
-      fromId: canonicalOf(p.fromPlayerId),
-      toId: canonicalOf(p.toPlayerId),
-      amountCents: p.amountCents,
-    });
-    const bucket = oldByKey.get(key) ?? [];
-    bucket.push(p);
-    oldByKey.set(key, bucket);
+    if (!reserve(p, p.fromPlayerId, p.toPlayerId) && canonical.size) remaining.push(p);
+  }
+  for (const p of remaining) {
+    reserve(p, canonical.get(p.fromPlayerId) ?? p.fromPlayerId, canonical.get(p.toPlayerId) ?? p.toPlayerId);
   }
 
   const now = Date.now();
   const stmts: D1PreparedStatement[] = [
-    db.prepare('DELETE FROM payments WHERE game_id = ?').bind(gameId),
+    db.prepare(`DELETE FROM payments WHERE game_id = ? AND ${when.sql}`).bind(gameId, ...when.values),
   ];
 
-  let position = 0;
-  for (const txn of plan.txns) {
-    const key = txnKey(txn);
-    const bucket = oldByKey.get(key);
-    const carryOver = bucket && bucket.length > 0 ? bucket.shift()! : null;
+  for (const [position, txn] of plan.txns.entries()) {
+    const carryOver = matches[position];
     const id = carryOver?.id ?? newId('p_');
     const completedAt = carryOver?.completedAt ?? null;
     const completedBy = carryOver?.completedBy ?? null;
@@ -1419,7 +1370,7 @@ async function replacePayments(
         .prepare(
           `INSERT INTO payments
             (id, game_id, from_player_id, to_player_id, amount_cents, forced, position, completed_at, completed_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
         )
         .bind(
           id,
@@ -1428,23 +1379,22 @@ async function replacePayments(
           txn.toId,
           txn.amountCents,
           txn.forced ? 1 : 0,
-          position++,
+          position,
           completedAt,
           completedBy,
-          now
+          now,
+          ...when.values
         )
     );
   }
 
-  stmts.push(
-    db
-      .prepare('UPDATE games SET updated_at = ? WHERE id = ?')
-      .bind(now, gameId)
-  );
-
-  await db.batch(stmts);
+  return stmts;
 }
 
+export interface WriteCondition {
+  sql: string;
+  values: (string | number | null)[];
+}
 
 function auditStmt(
   db: D1Database,
@@ -1454,12 +1404,13 @@ function auditStmt(
     actorLabel: string | null;
     payload: unknown;
     createdAt: number;
-  }
+  },
+  when: WriteCondition = { sql: '1', values: [] }
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO audit_log (id, game_id, action, actor_label, payload, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
     )
     .bind(
       newId('al_'),
@@ -1467,6 +1418,7 @@ function auditStmt(
       args.action,
       args.actorLabel,
       JSON.stringify(args.payload ?? {}),
-      args.createdAt
+      args.createdAt,
+      ...when.values
     );
 }

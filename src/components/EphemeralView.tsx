@@ -10,20 +10,22 @@ import type { TickerItem } from './Masthead';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { useLedger } from '@/hooks/useLedger';
 import {
+  canonicalPayments,
+  collapsePaymentPreferences,
   computePlan,
+  prepareImportedLedger,
   roundAdjustmentAmountsToDollars,
-  roundLedgerRowsToDollars,
 } from '@/lib/settle';
 import { parseLedgerCsv } from '@/lib/csv';
 import { readHashFromLocation, writeHashToLocation } from '@/lib/hashState';
 import { formatDollars } from '@/lib/money';
-import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, formatImbalanceConfirmation } from '@/lib/ledgerBalancing';
+import { DEFAULT_LEDGER_BALANCING, formatImbalanceConfirmation } from '@/lib/ledgerBalancing';
 import { DEFAULT_PAYMENT_NOTE } from '@/lib/paymentLinks';
 import { createFinalizedGame } from '@/lib/apiClient';
 import { errorMessage as getErrorMessage } from '@/lib/errors';
 import { createLiveGameRemote } from '@/lib/liveApiClient';
 import { gamePath, liveGamePath, navigate } from '@/lib/routing';
-import { type AliasRule, buildCanonicalMap, canonicalize, collapseRows } from '@/lib/aliases';
+import { type AliasRule, buildCanonicalMap, canonicalize, canonicalOf, collapseIsolations } from '@/lib/aliases';
 import {
   buildLedgerRecentGameEntry,
   getRecentGamesStorage,
@@ -36,6 +38,7 @@ import type {
   LedgerUnit,
   LedgerBalancing,
   PaymentPreference,
+  PaymentRail,
   ParsedLedger,
 } from '@/lib/types';
 
@@ -77,6 +80,7 @@ export function EphemeralView({
     if (hydratedRef.current) return;
     hydratedRef.current = true;
     const initial = readHashFromLocation();
+    setRoundToDollars(initial.roundToDollars !== false);
     setLedgerBalancing(initial.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING);
     if (initial.adjustments.length > 0) setAdjustments(initial.adjustments);
     if (initial.isolations.length > 0) setIsolations(initial.isolations);
@@ -97,9 +101,10 @@ export function EphemeralView({
       aliases,
       paymentPreferences,
       unitOverride,
+      roundToDollars,
       ledgerBalancing,
     });
-  }, [ledgerState.gameId, adjustments, isolations, aliases, paymentPreferences, unitOverride, ledgerBalancing]);
+  }, [ledgerState.gameId, adjustments, isolations, aliases, paymentPreferences, unitOverride, roundToDollars, ledgerBalancing]);
 
   const parsedLedger: ParsedLedger | null = useMemo(() => {
     if (!ledgerState.csv) return null;
@@ -165,10 +170,26 @@ export function EphemeralView({
     );
   }, [ledgerState.gameId, ledgerState.status, parsedLedger]);
 
+  const canonical = useMemo(() => buildCanonicalMap(aliases), [aliases]);
   const balancedLedger = useMemo(
-    () => balanceFinalLedgerRows(parsedLedger?.rows ?? [], ledgerBalancing),
-    [parsedLedger, ledgerBalancing]
+    () => prepareImportedLedger(parsedLedger?.rows ?? [], canonical, ledgerBalancing, roundToDollars),
+    [parsedLedger, canonical, ledgerBalancing, roundToDollars]
   );
+  const preferences = collapsePaymentPreferences(paymentPreferences, canonical);
+  const { rules } = collapseIsolations(isolations, canonical);
+
+  const changePreference = (playerId: string, rail: PaymentRail | null) => {
+    setPaymentPreferences((current) => {
+      const rest = current.filter((p) => canonicalOf(p.playerId, canonical) !== playerId);
+      return rail ? [...rest, { playerId, rail }] : rest;
+    });
+  };
+  const changeIsolation = (playerId: string, counterpartId: string | null) => {
+    setIsolations((current) => {
+      const rest = current.filter((r) => canonicalOf(r.playerId, canonical) !== playerId);
+      return counterpartId ? [...rest, { playerId, counterpartId }] : rest;
+    });
+  };
 
   const { balances, plan } = useMemo(() => {
     if (!parsedLedger) {
@@ -192,14 +213,14 @@ export function EphemeralView({
       };
     }
     const computed = computePlan(
-      roundToDollars ? roundLedgerRowsToDollars(balancedLedger.rows) : balancedLedger.rows,
+      balancedLedger.rows,
       roundToDollars ? roundAdjustmentAmountsToDollars(adjustments) : adjustments,
       isolations,
       aliases,
       paymentPreferences
     );
     const rawNetById = new Map(
-      collapseRows(parsedLedger.rows, buildCanonicalMap(aliases)).map((row) => [row.playerId, row.netCents])
+      balancedLedger.merged.map((row) => [row.playerId, row.netCents])
     );
     return {
       ...computed,
@@ -307,9 +328,6 @@ export function EphemeralView({
         });
         return next;
       });
-      setPaymentPreferences((current) =>
-        current.filter((preference) => preference.playerId !== input.playerId)
-      );
     },
     [pushToast]
   );
@@ -341,7 +359,7 @@ export function EphemeralView({
         <div className="space-y-3">
           {balancedLedger.proportionalAdjustments.length > 0 && (
             <div>
-              <p>{formatImbalanceConfirmation(parsedLedger.rows.reduce((sum, row) => sum + row.netCents, 0), ledgerBalancing, parsedLedger.rows)}</p>
+              <p>{formatImbalanceConfirmation(parsedLedger.rows.reduce((sum, row) => sum + row.netCents, 0), balancedLedger.balancing, balancedLedger.merged)}</p>
               {balancedLedger.proportionalAdjustments.map((adjustment) => (
                 <p key={adjustment.playerId}>
                   {parsedLedger.rows.find((row) => row.playerId === adjustment.playerId)?.nickname}: {formatDollars(adjustment.amountCents, { signed: true })}
@@ -375,6 +393,9 @@ export function EphemeralView({
     setFinalizing(true);
     try {
       const game = await createFinalizedGame({
+        unitOverride: parsedLedger.unit,
+        confirmedPayments: canonicalPayments(plan.txns),
+        unitProvenance: unitOverride ? 'user' : parsedLedger.unitWasInferred ? 'heuristic' : 'header',
         pokernowUrl:
           ledgerState.gameId === 'demo'
             ? 'demo'
@@ -402,7 +423,7 @@ export function EphemeralView({
       pushToast(getErrorMessage(err, 'Could not finalize game.'), 'error');
       setFinalizing(false);
     }
-  }, [adjustments, aliases, balancedLedger, confirm, isolations, ledgerState.gameId, note, parsedLedger, paymentPreferences, plan.cyclePlayerIds.length, plan.txns, pushToast, roundToDollars, ledgerBalancing]);
+  }, [adjustments, aliases, balancedLedger, confirm, isolations, ledgerState.gameId, note, parsedLedger, paymentPreferences, plan.cyclePlayerIds.length, plan.txns, pushToast, roundToDollars, ledgerBalancing, unitOverride]);
 
   const reset = useCallback(() => {
     resetLedger();
@@ -470,8 +491,8 @@ export function EphemeralView({
         {parsedLedger.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0 && (
           <div className="mb-5">
             <LedgerBalancingSelector
-              rows={parsedLedger.rows}
-              value={ledgerBalancing}
+              rows={balancedLedger.merged}
+              value={balancedLedger.balancing}
               onChange={setLedgerBalancing}
               disabled={finalizing}
             />
@@ -491,10 +512,10 @@ export function EphemeralView({
           adjustments={adjustments}
           onAddAdjustment={handleAddAdjustment}
           onRemoveAdjustment={handleRemoveAdjustment}
-          paymentPreferences={paymentPreferences}
-          onPaymentPreferencesChange={setPaymentPreferences}
-          isolations={isolations}
-          onIsolationsChange={setIsolations}
+          paymentPreferences={preferences}
+          onPaymentPreferencesChange={changePreference}
+          isolations={rules}
+          onIsolationsChange={changeIsolation}
           note={note}
           onNoteChange={setNote}
           onFinalize={handleFinalize}
@@ -517,10 +538,10 @@ export function EphemeralView({
           adjustments={adjustments}
           onAddAdjustment={handleAddAdjustment}
           onRemoveAdjustment={handleRemoveAdjustment}
-          paymentPreferences={paymentPreferences}
-          onPaymentPreferencesChange={setPaymentPreferences}
-          isolations={isolations}
-          onIsolationsChange={setIsolations}
+          paymentPreferences={preferences}
+          onPaymentPreferencesChange={changePreference}
+          isolations={rules}
+          onIsolationsChange={changeIsolation}
           note={note}
           onNoteChange={setNote}
           onFinalize={handleFinalize}

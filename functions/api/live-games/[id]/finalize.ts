@@ -4,7 +4,7 @@
  * Finalizes a live game into the existing persistent /g/:id settlement.
  */
 
-import { LiveConflictError, LiveNotFoundError, finalizeLiveGame } from '../../../lib/live-db';
+import { LiveNotFoundError, finalizeLiveGame } from '../../../lib/live-db';
 import {
   OPTIONS_NO_CONTENT,
   errorResponse,
@@ -24,6 +24,8 @@ interface Body {
   clientEventId?: string;
   actorLabel?: string | null;
   force?: boolean;
+  expectedVersion?: number;
+  confirmedPayments?: unknown;
   roundToDollars?: boolean;
   isolations?: Array<{ playerId?: unknown; counterpartId?: unknown }>;
 }
@@ -57,13 +59,14 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       clientEventId,
       actorLabel,
       force: body.force === true,
+      expectedVersion: body.expectedVersion,
+      confirmedPayments: body.confirmedPayments,
       roundToDollars: body.roundToDollars !== false,
       isolations,
     });
     return jsonResponse(result);
   } catch (err) {
     if (err instanceof LiveNotFoundError) return errorResponse(404, err.message);
-    if (err instanceof LiveConflictError) return errorResponse(409, err.message);
     const mapped = mapMutationError(err);
     if (mapped) return mapped;
     throw err;

@@ -75,7 +75,7 @@ export function LiveActivityPanel({
               {queueItems.map((item) => (
                 <div key={item.clientEventId} className="flex items-center justify-between gap-3">
                   <span className="ticker-label">{pendingLabel(item, playerName)}</span>
-                  <span className={item.status === 'error' ? 'pill pill-loss' : 'pill'}>
+                  <span className={item.status === 'error' || item.status === 'rejected' ? 'pill pill-loss' : 'pill'}>
                     {item.status}
                   </span>
                 </div>

@@ -1,5 +1,5 @@
 
-import type { LedgerBalancing, PaymentPreference, PersistedGameSnapshot } from './types';
+import type { ConfirmedPayment, LedgerBalancing, LedgerUnit, PaymentPreference, PersistedGameSnapshot, UnitProvenance } from './types';
 
 const ACTOR_HEADER = 'X-Actor-Label';
 
@@ -34,6 +34,9 @@ interface GameResponse {
 
 export interface CreateFinalizedGameInput {
   pokernowUrl: string;
+  unitOverride?: LedgerUnit | null;
+  unitProvenance?: UnitProvenance;
+  confirmedPayments?: ConfirmedPayment[];
   actorLabel?: string | null;
   adjustments: ReadonlyArray<{
     fromPlayerId: string;
@@ -66,6 +69,9 @@ export async function createFinalizedGame(
     },
     body: JSON.stringify({
       pokernowUrl: input.pokernowUrl,
+      unitOverride: input.unitOverride,
+      unitProvenance: input.unitProvenance,
+      confirmedPayments: input.confirmedPayments,
       actorLabel: input.actorLabel ?? null,
       finalize: true,
       adjustments: input.adjustments,
@@ -211,13 +217,23 @@ export async function clearIsolationRemote(
  * unfinalized D1 records.
  */
 export async function finalizeGameRemote(
-  args: { gameId: string; actorLabel: string | null },
+  args: {
+    gameId: string;
+    actorLabel: string | null;
+    expectedUpdatedAt?: number;
+    confirmedPayments?: ConfirmedPayment[];
+  },
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
   const res = await fetch(`/api/games/${encodeURIComponent(args.gameId)}/finalize`, {
     method: 'POST',
     signal,
-    headers: actorHeaders(args.actorLabel),
+    headers: {
+      ...actorHeaders(args.actorLabel),
+      ...(args.expectedUpdatedAt === undefined ? {} : { 'X-Game-Updated-At': String(args.expectedUpdatedAt) }),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ confirmedPayments: args.confirmedPayments }),
   });
   if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
   return ((await res.json()) as GameResponse).game;

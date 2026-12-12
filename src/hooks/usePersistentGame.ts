@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchPersistentGame,
   finalizeGameRemote,
@@ -8,7 +8,8 @@ import {
   type PaymentMethodInput,
 } from '@/lib/apiClient';
 import { errorMessage, errorStatus as getErrorStatus } from '@/lib/errors';
-import type { PersistedGameSnapshot } from '@/lib/types';
+import { canonicalPayments } from '@/lib/settle';
+import type { PersistedGameSnapshot, PersistedPayment } from '@/lib/types';
 
 export type LoadStatus = 'loading' | 'success' | 'error';
 
@@ -20,13 +21,6 @@ interface PersistentGameState {
 }
 
 const POLL_INTERVAL_MS = 8000;
-/**
- * Polling pauses for this long after every mutation. Closes the race
- * window where a poll fires between the optimistic UI flip and the PATCH
- * commit, then overwrites the UI with stale D1 state.
- */
-const MUTATION_POLL_GUARD_MS = 4000;
-
 interface UsePersistentGameOptions {
   /**
    * Called whenever a mutation fails. Lets the caller surface a toast.
@@ -61,15 +55,6 @@ type SavePaymentMethodsArgs = Omit<PaymentMethodInput, 'gameId' | 'actorLabel'> 
  * No structural mutations (adjustments / isolations / aliases) — those
  * are seeded at finalize time and the lock prevents further edits. The
  * worker enforces this with a 423 response.
- *
- * Race-safety contract:
- *   1. Mutation responses always carry the full updated snapshot; we
- *      replace local state with that response — never with a follow-up
- *      poll fetch.
- *   2. After any mutation, `lastMutationAt` is bumped. The polling tick
- *      refuses to fire while `now - lastMutationAt < MUTATION_POLL_GUARD_MS`,
- *      so in-flight polls can't clobber the authoritative response.
- *   3. Failed mutations revert the optimistic update; `onError` fires.
  */
 export function usePersistentGame(
   gameId: string,
@@ -91,12 +76,23 @@ export function usePersistentGame(
   });
 
   const abortRef = useRef<AbortController | null>(null);
-  const lastMutationAtRef = useRef<number>(0);
+  const writes = useRef(new Map<string, Promise<void>>());
+  const [pending, setPending] = useState(
+    () => new Map<string, Pick<PersistedPayment, 'completedAt' | 'completedBy'>>()
+  );
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
 
-  const markMutation = useCallback(() => {
-    lastMutationAtRef.current = Date.now();
+  const currentId = useRef(gameId);
+  currentId.current = gameId;
+  const accept = useCallback((game: PersistedGameSnapshot) => {
+    if (currentId.current !== game.game.id) return;
+    setState((prev) => {
+      if (prev.game && prev.game.game.updatedAt > game.game.updatedAt) {
+        return prev;
+      }
+      return { status: 'success', game, error: null, errorStatus: null };
+    });
   }, []);
 
   const refresh = useCallback(async () => {
@@ -105,10 +101,7 @@ export function usePersistentGame(
     abortRef.current = ctrl;
     try {
       const game = await fetchPersistentGame(gameId, ctrl.signal);
-      if (Date.now() - lastMutationAtRef.current < MUTATION_POLL_GUARD_MS) {
-        return;
-      }
-      setState({ status: 'success', game, error: null, errorStatus: null });
+      if (!ctrl.signal.aborted) accept(game);
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
       const message = errorMessage(err);
@@ -122,21 +115,18 @@ export function usePersistentGame(
       );
       onErrorRef.current?.(message);
     }
-  }, [gameId]);
+  }, [accept, gameId]);
 
   useEffect(() => {
     setState({ status: 'loading', game: null, error: null, errorStatus: null });
-    lastMutationAtRef.current = 0;
     refresh();
+    return () => abortRef.current?.abort();
   }, [refresh]);
 
   useEffect(() => {
     let timer: number | null = null;
     const tick = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (Date.now() - lastMutationAtRef.current < MUTATION_POLL_GUARD_MS) {
-        return;
-      }
       refresh();
     };
     const start = () => {
@@ -153,9 +143,7 @@ export function usePersistentGame(
       if (document.hidden) {
         stop();
       } else {
-        if (Date.now() - lastMutationAtRef.current >= MUTATION_POLL_GUARD_MS) {
-          refresh();
-        }
+        refresh();
         start();
       }
     };
@@ -175,96 +163,88 @@ export function usePersistentGame(
 
   const togglePayment = useCallback(
     async (paymentId: string, completed: boolean) => {
-      let priorGame: PersistedGameSnapshot | null = null;
-      setState((prev) => {
-        if (!prev.game) return prev;
-        priorGame = prev.game;
-        return {
-          ...prev,
-          game: {
-            ...prev.game,
-            payments: prev.game.payments.map((p) =>
-              p.id === paymentId
-                ? {
-                    ...p,
-                    completedAt: completed ? Date.now() : null,
-                    completedBy: completed ? actorLabel : null,
-                  }
-                : p
-            ),
-          },
-        };
+      const next = {
+        completedAt: completed ? Date.now() : null,
+        completedBy: completed ? actorLabel : null,
+      };
+      setPending((prev) => new Map(prev).set(paymentId, next));
+      const previous = writes.current.get(paymentId) ?? Promise.resolve();
+      const write = previous
+        .then(() => setPaymentCompleted({ gameId, paymentId, completed, actorLabel }))
+        .then(accept, reportError);
+      writes.current.set(paymentId, write);
+      await write;
+      if (writes.current.get(paymentId) !== write) return;
+      writes.current.delete(paymentId);
+      setPending((prev) => {
+        const remaining = new Map(prev);
+        remaining.delete(paymentId);
+        return remaining;
       });
-      markMutation();
-      try {
-        const game = await setPaymentCompleted({
-          gameId,
-          paymentId,
-          completed,
-          actorLabel,
-        });
-        markMutation();
-        setState({ status: 'success', game, error: null, errorStatus: null });
-      } catch (err) {
-        if (priorGame) {
-          const reverted = priorGame;
-          setState((prev) => ({ ...prev, game: reverted, error: null, errorStatus: null }));
-        }
-        reportError(err);
-      }
     },
-    [actorLabel, gameId, markMutation, reportError]
+    [accept, actorLabel, gameId, reportError]
   );
 
   const savePaymentMethods = useCallback(
     async ({ actorLabel: actorOverride, ...args }: SavePaymentMethodsArgs) => {
-      markMutation();
       try {
         const game = await setPaymentMethodsRemote({
           gameId,
           actorLabel: actorOverride !== undefined ? actorOverride : actorLabel,
           ...args,
         });
-        markMutation();
-        setState({ status: 'success', game, error: null, errorStatus: null });
+        accept(game);
         return true;
       } catch (err) {
         reportError(err);
         return false;
       }
     },
-    [actorLabel, gameId, markMutation, reportError]
+    [accept, actorLabel, gameId, reportError]
   );
 
   const finalizeLegacy = useCallback(async () => {
-    markMutation();
+    if (!state.game) return false;
     try {
-      const game = await finalizeGameRemote({ gameId, actorLabel });
-      markMutation();
-      setState({ status: 'success', game, error: null, errorStatus: null });
+      const game = await finalizeGameRemote({
+        gameId,
+        actorLabel,
+        expectedUpdatedAt: state.game.game.updatedAt,
+        confirmedPayments: canonicalPayments(state.game.payments),
+      });
+      accept(game);
       return true;
     } catch (err) {
       reportError(err);
       return false;
     }
-  }, [actorLabel, gameId, markMutation, reportError]);
+  }, [accept, actorLabel, gameId, reportError, state.game]);
 
   const saveNote = useCallback(
     async (note: string | null) => {
-      markMutation();
       try {
         const game = await setGameNoteRemote({ gameId, note, actorLabel });
-        markMutation();
-        setState({ status: 'success', game, error: null, errorStatus: null });
+        accept(game);
       } catch (err) {
         reportError(err);
       }
     },
-    [actorLabel, gameId, markMutation, reportError]
+    [accept, actorLabel, gameId, reportError]
   );
 
+  const projected = useMemo(() => {
+    if (!state.game || !pending.size) return state;
+    return {
+      ...state,
+      game: {
+        ...state.game,
+        payments: state.game.payments.map((p) => ({ ...p, ...pending.get(p.id) })),
+      },
+    };
+  }, [pending, state]);
+
   return {
-    state,
+    state: projected,
     refresh,
     togglePayment,
     savePaymentMethods,

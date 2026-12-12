@@ -1,9 +1,11 @@
 import {
   deriveLiveBankSummary,
   deriveLivePlayerSummaries,
+  latestBuyInId,
+  normalizeLiveIsolations,
   validateLiveFinalization,
 } from '../../src/lib/liveProjection';
-import { hasLivePlayerNameConflict } from '../../src/lib/livePlayers';
+import { hasLivePlayerNameConflict, matchesLossOffer } from '../../src/lib/livePlayers';
 import { applyAdjustments, buildSettlementPlan } from '../../src/lib/settle';
 import { parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
 import type {
@@ -15,6 +17,7 @@ import type {
   LiveChipCheckpoint,
   LiveChipCheckpointType,
   LiveEntry,
+  LiveEntryInput,
   LiveEntryType,
   LiveGame,
   LiveGameSnapshot,
@@ -24,8 +27,11 @@ import type {
 } from '../../src/lib/types';
 import {
   type DbGameSnapshot,
+  checkConfirmedPayments,
+  type WriteCondition,
   CreateFinalizedValidationError,
   LockedError,
+  ConflictError,
   insertFinalizedGameSnapshot,
   loadGame,
   newGameSlug,
@@ -43,13 +49,6 @@ export class LiveNotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'LiveNotFoundError';
-  }
-}
-
-export class LiveConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'LiveConflictError';
   }
 }
 
@@ -129,6 +128,7 @@ function rowToLivePlayer(row: Record<string, unknown>): LivePlayer {
   return {
     gameId: row.game_id as string,
     playerId: row.player_id as string,
+    clientEventId: (row.client_event_id as string | null) ?? null,
     name: row.name as string,
     isHost: (row.is_host as number) === 1,
     status: row.status as LivePlayerStatus,
@@ -205,30 +205,22 @@ function projectSnapshot(parts: {
 }
 
 export async function loadLiveGame(db: D1Database, id: string): Promise<LiveGameSnapshot | null> {
-  const gameRow = await db
-    .prepare('SELECT * FROM live_games WHERE id = ?')
-    .bind(id)
-    .first<Record<string, unknown>>();
+  const [gameRes, playersRes, entriesRes, checkpointsRes, auditRes] =
+    await db.batch<Record<string, unknown>>([
+      db.prepare('SELECT * FROM live_games WHERE id = ?').bind(id),
+      db.prepare(
+        `SELECT p.*, a.client_event_id FROM live_players p
+         LEFT JOIN live_audit_log a ON a.game_id = p.game_id
+           AND (a.action = 'add_player' OR (a.action = 'set_host' AND json_type(a.payload, '$.status') IS NULL))
+           AND json_extract(a.payload, '$.playerId') = p.player_id
+         WHERE p.game_id = ? ORDER BY p.sort_order ASC`
+      ).bind(id),
+      db.prepare('SELECT * FROM live_entries WHERE game_id = ? ORDER BY created_at ASC, rowid').bind(id),
+      db.prepare('SELECT * FROM live_chip_checkpoints WHERE game_id = ? ORDER BY created_at ASC').bind(id),
+      db.prepare('SELECT * FROM live_audit_log WHERE game_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100').bind(id),
+    ]);
+  const gameRow = gameRes.results[0];
   if (!gameRow) return null;
-
-  const [playersRes, entriesRes, checkpointsRes, auditRes] = await Promise.all([
-    db
-      .prepare('SELECT * FROM live_players WHERE game_id = ? ORDER BY sort_order ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM live_entries WHERE game_id = ? ORDER BY created_at ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM live_chip_checkpoints WHERE game_id = ? ORDER BY created_at ASC')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-    db
-      .prepare('SELECT * FROM live_audit_log WHERE game_id = ? ORDER BY created_at DESC LIMIT 100')
-      .bind(id)
-      .all<Record<string, unknown>>(),
-  ]);
 
   return projectSnapshot({
     game: rowToLiveGame(gameRow),
@@ -250,13 +242,11 @@ export async function deleteLiveGame(db: D1Database, id: string): Promise<void> 
     throw new LockedError(`Live game is ${game.status}.`);
   }
 
-  await db.batch([
-    db.prepare('DELETE FROM live_audit_log WHERE game_id = ?').bind(id),
-    db.prepare('DELETE FROM live_chip_checkpoints WHERE game_id = ?').bind(id),
-    db.prepare('DELETE FROM live_entries WHERE game_id = ?').bind(id),
-    db.prepare('DELETE FROM live_players WHERE game_id = ?').bind(id),
-    db.prepare('DELETE FROM live_games WHERE id = ?').bind(id),
+  const [deleted] = await db.batch([
+    db.prepare('DELETE FROM live_games WHERE id = ? AND status = ? AND version = ?')
+      .bind(id, game.status, game.version),
   ]);
+  if (!deleted.meta.changes) throw new ConflictError('Live game changed. Review before deleting.');
 }
 
 export async function createLiveGame(
@@ -352,22 +342,12 @@ export async function createLiveGame(
   throw new Error('Could not allocate a unique live slug after 4 attempts');
 }
 
-async function ensureActiveLiveGame(db: D1Database, gameId: string): Promise<LiveGame> {
-  const row = await db
-    .prepare('SELECT * FROM live_games WHERE id = ?')
-    .bind(gameId)
-    .first<Record<string, unknown>>();
-  if (!row) throw new LiveNotFoundError(`No live game with id "${gameId}".`);
-  const game = rowToLiveGame(row);
-  if (game.status !== 'active') {
-    throw new LockedError(`Live game is ${game.status}.`);
-  }
-  return game;
-}
-
-async function loadActiveSnapshot(db: D1Database, gameId: string): Promise<LiveGameSnapshot> {
-  await ensureActiveLiveGame(db, gameId);
-  return loadRequiredSnapshot(db, gameId);
+function activeRevision(game: LiveGame): WriteCondition {
+  if (game.status !== 'active') throw new LockedError(`Live game is ${game.status}.`);
+  return {
+    sql: "EXISTS (SELECT 1 FROM live_games WHERE id = ? AND status = 'active' AND version = ?)",
+    values: [game.id, game.version],
+  };
 }
 
 async function auditEventExists(
@@ -377,18 +357,6 @@ async function auditEventExists(
 ): Promise<boolean> {
   const row = await db
     .prepare('SELECT 1 FROM live_audit_log WHERE game_id = ? AND client_event_id = ? LIMIT 1')
-    .bind(gameId, clientEventId)
-    .first();
-  return !!row;
-}
-
-async function entryEventExists(
-  db: D1Database,
-  gameId: string,
-  clientEventId: string
-): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT 1 FROM live_entries WHERE game_id = ? AND client_event_id = ? LIMIT 1')
     .bind(gameId, clientEventId)
     .first();
   return !!row;
@@ -414,30 +382,42 @@ async function loadRequiredSnapshot(db: D1Database, gameId: string): Promise<Liv
   return snapshot;
 }
 
+async function commitCreation(
+  db: D1Database,
+  gameId: string,
+  stmts: D1PreparedStatement[],
+  applied: (snapshot: LiveGameSnapshot) => boolean
+): Promise<LiveGameSnapshot> {
+  try {
+    await batchIdempotent(db, stmts);
+  } catch (err) {
+    if (!(err instanceof ConflictError)) throw err;
+    const current = await loadRequiredSnapshot(db, gameId);
+    if (!applied(current)) throw err;
+    return current;
+  }
+  return loadRequiredSnapshot(db, gameId);
+}
+
 export async function addLivePlayer(
   db: D1Database,
   args: LiveMutationBase & { name: string; isHost?: boolean }
 ): Promise<LiveGameSnapshot> {
-  if (await auditEventExists(db, args.gameId, args.clientEventId)) {
-    return loadRequiredSnapshot(db, args.gameId);
-  }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const applied = (current: LiveGameSnapshot) =>
+    current.players.some((p) => p.clientEventId === args.clientEventId);
+  if (applied(snapshot)) return snapshot;
+  const when = activeRevision(snapshot.game);
   const name = cleanName(args.name);
   assertUniqueLivePlayerName(snapshot, name);
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   const playerId = newId('lp_');
-  const orderRow = await db
-    .prepare(
-      'SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM live_players WHERE game_id = ?'
-    )
-    .bind(args.gameId)
-    .first<Record<string, unknown>>();
-  const sortOrder = Number(orderRow?.max_order ?? -1) + 1;
+  const sortOrder = (snapshot.players.at(-1)?.sortOrder ?? -1) + 1;
   const stmts: D1PreparedStatement[] = [];
 
   if (args.isHost === true) {
     stmts.push(
-      db.prepare('UPDATE live_players SET is_host = 0 WHERE game_id = ?').bind(args.gameId)
+      db.prepare(`UPDATE live_players SET is_host = 0 WHERE game_id = ? AND ${when.sql}`).bind(args.gameId, ...when.values)
     );
   }
   stmts.push(
@@ -445,20 +425,9 @@ export async function addLivePlayer(
       .prepare(
         `INSERT INTO live_players
           (game_id, player_id, name, is_host, status, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`
+         SELECT ?, ?, ?, ?, 'active', ?, ?, ? WHERE ${when.sql}`
       )
-      .bind(args.gameId, playerId, name, args.isHost === true ? 1 : 0, sortOrder, now, now)
-  );
-  stmts.push(
-    db
-      .prepare(
-        `UPDATE live_games
-         SET host_player_id = CASE WHEN ? = 1 THEN ? ELSE host_player_id END,
-             version = version + 1,
-             updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(args.isHost === true ? 1 : 0, playerId, now, args.gameId)
+      .bind(args.gameId, playerId, name, args.isHost === true ? 1 : 0, sortOrder, now, now, ...when.values)
   );
   stmts.push(
     liveAuditStmt(db, {
@@ -468,11 +437,21 @@ export async function addLivePlayer(
       payload: { playerId, name, isHost: args.isHost === true },
       clientEventId: args.clientEventId,
       createdAt: now,
-    })
+    }, when)
   );
 
-  await batchIdempotent(db, stmts);
-  return loadRequiredSnapshot(db, args.gameId);
+  stmts.push(
+    db
+      .prepare(
+        `UPDATE live_games
+         SET host_player_id = CASE WHEN ? = 1 THEN ? ELSE host_player_id END,
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ? AND ${when.sql}`
+      )
+      .bind(args.isHost === true ? 1 : 0, playerId, now, args.gameId, ...when.values)
+  );
+  return commitCreation(db, args.gameId, stmts, applied);
 }
 
 export async function updateLivePlayer(
@@ -487,7 +466,8 @@ export async function updateLivePlayer(
   if (await auditEventExists(db, args.gameId, args.clientEventId)) {
     return loadRequiredSnapshot(db, args.gameId);
   }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const when = activeRevision(snapshot.game);
   const player = snapshot.players.find((p) => p.playerId === args.playerId);
   if (!player) {
     throw new LiveValidationError(`Player "${args.playerId}" is not in this live game.`);
@@ -509,15 +489,15 @@ export async function updateLivePlayer(
     assertUniqueLivePlayerName(snapshot, nextName, args.playerId);
   }
   const nextStatus = args.status ?? player.status;
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   const stmts: D1PreparedStatement[] = [];
   if (args.isHost === true) {
     stmts.push(
-      db.prepare('UPDATE live_players SET is_host = 0 WHERE game_id = ?').bind(args.gameId)
+      db.prepare(`UPDATE live_players SET is_host = 0 WHERE game_id = ? AND ${when.sql}`).bind(args.gameId, ...when.values)
     );
   } else if (args.isHost === false && player.isHost) {
     stmts.push(
-      db.prepare('UPDATE live_games SET host_player_id = NULL WHERE id = ?').bind(args.gameId)
+      db.prepare(`UPDATE live_games SET host_player_id = NULL WHERE id = ? AND ${when.sql}`).bind(args.gameId, ...when.values)
     );
   }
   stmts.push(
@@ -525,7 +505,7 @@ export async function updateLivePlayer(
       .prepare(
         `UPDATE live_players
          SET name = ?, status = ?, is_host = CASE WHEN ? = 1 THEN 1 WHEN ? = 1 THEN 0 ELSE is_host END, updated_at = ?
-         WHERE game_id = ? AND player_id = ?`
+         WHERE game_id = ? AND player_id = ? AND ${when.sql}`
       )
       .bind(
         nextName,
@@ -534,19 +514,9 @@ export async function updateLivePlayer(
         args.isHost === false ? 1 : 0,
         now,
         args.gameId,
-        args.playerId
+        args.playerId,
+        ...when.values
       )
-  );
-  stmts.push(
-    db
-      .prepare(
-        `UPDATE live_games
-         SET host_player_id = CASE WHEN ? = 1 THEN ? ELSE host_player_id END,
-             version = version + 1,
-             updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(args.isHost === true ? 1 : 0, args.playerId, now, args.gameId)
   );
   stmts.push(
     liveAuditStmt(db, {
@@ -561,38 +531,45 @@ export async function updateLivePlayer(
       },
       clientEventId: args.clientEventId,
       createdAt: now,
-    })
+    }, when)
   );
 
+  stmts.push(
+    db
+      .prepare(
+        `UPDATE live_games
+         SET host_player_id = CASE WHEN ? = 1 THEN ? ELSE host_player_id END,
+             version = version + 1,
+             updated_at = ?
+         WHERE id = ? AND ${when.sql}`
+      )
+      .bind(args.isHost === true ? 1 : 0, args.playerId, now, args.gameId, ...when.values)
+  );
   await batchIdempotent(db, stmts);
   return loadRequiredSnapshot(db, args.gameId);
 }
 
 export async function addLiveEntry(
   db: D1Database,
-  args: LiveMutationBase & {
-    playerId: string;
-    entryType: LiveEntryType;
-    amountCents: number;
-    toPlayerId?: string | null;
-    paymentMethod?: LivePaymentMethod | null;
-    isFinal?: boolean;
-    note?: string | null;
-  }
+  args: LiveMutationBase & LiveEntryInput
 ): Promise<LiveGameSnapshot> {
-  if (await entryEventExists(db, args.gameId, args.clientEventId)) {
-    return loadRequiredSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const applied = (current: LiveGameSnapshot) =>
+    current.entries.some((e) => e.clientEventId === args.clientEventId);
+  if (applied(snapshot)) return snapshot;
+  const when = activeRevision(snapshot.game);
+  if (args.lossOffer !== undefined && !matchesLossOffer(snapshot, args)) {
+    throw new ConflictError('The table changed. Review the remaining loss before recording a payment.');
   }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
   validateEntryInput(snapshot, args);
 
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
         `INSERT INTO live_entries
           (id, game_id, player_id, entry_type, amount_cents, to_player_id, payment_method, is_final, note, client_event_id, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
       )
       .bind(
         newId('le_'),
@@ -606,38 +583,35 @@ export async function addLiveEntry(
         cleanText(args.note ?? null),
         args.clientEventId,
         now,
-        args.actorLabel
+        args.actorLabel,
+        ...when.values
       ),
-    statusUpdateForEntry(
-      db,
-      args.gameId,
-      args.playerId,
-      args.entryType,
-      args.amountCents,
-      args.isFinal === true,
-      now
-    ),
-    bumpLiveGameStmt(db, args.gameId, now),
   ];
+  if (args.entryType === 'buy_in' || (args.entryType === 'cash_out' && args.isFinal)) {
+    stmts.push(recalcPlayerStatusStmt(db, args.gameId, args.playerId, now, when));
+  }
+  stmts.push(bumpLiveGameStmt(db, args.gameId, now, when));
 
-  await batchIdempotent(db, stmts);
-  return loadRequiredSnapshot(db, args.gameId);
+  return commitCreation(db, args.gameId, stmts, applied);
 }
 
 export async function addBustedPaidHost(
   db: D1Database,
   args: LiveMutationBase & {
     playerId: string;
+    finalBuyInId?: string | null;
     amountCents: number;
     toPlayerId?: string | null;
     paymentMethod?: LivePaymentMethod | null;
     note?: string | null;
   }
 ): Promise<LiveGameSnapshot> {
-  if (await auditEventExists(db, args.gameId, args.clientEventId)) {
-    return loadRequiredSnapshot(db, args.gameId);
-  }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const applied = (current: LiveGameSnapshot) =>
+    current.entries.some((e) => e.clientEventId === `${args.clientEventId}:cashout`) &&
+    current.entries.some((e) => e.clientEventId === `${args.clientEventId}:payment`);
+  if (applied(snapshot)) return snapshot;
+  const when = activeRevision(snapshot.game);
   const payer = snapshot.players.find((p) => p.playerId === args.playerId);
   if (!payer || payer.status === 'removed') {
     throw new LiveValidationError('Busted player must be on the active roster.');
@@ -657,15 +631,15 @@ export async function addBustedPaidHost(
   if (args.paymentMethod && !PAYMENT_METHODS.has(args.paymentMethod)) {
     throw new LiveValidationError('Invalid payment method.');
   }
-  ensureNoFinalCashout(snapshot, args.playerId);
+  validateFinalCashout(snapshot, args.playerId, args.finalBuyInId);
 
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
         `INSERT INTO live_entries
           (id, game_id, player_id, entry_type, amount_cents, to_player_id, payment_method, is_final, note, client_event_id, created_at, created_by)
-         VALUES (?, ?, ?, 'cash_out', 0, NULL, NULL, 1, ?, ?, ?, ?)`
+         SELECT ?, ?, ?, 'cash_out', 0, NULL, NULL, 1, ?, ?, ?, ? WHERE ${when.sql}`
       )
       .bind(
         newId('le_'),
@@ -674,13 +648,14 @@ export async function addBustedPaidHost(
         cleanText(args.note ?? null),
         `${args.clientEventId}:cashout`,
         now,
-        args.actorLabel
+        args.actorLabel,
+        ...when.values
       ),
     db
       .prepare(
         `INSERT INTO live_entries
           (id, game_id, player_id, entry_type, amount_cents, to_player_id, payment_method, is_final, note, client_event_id, created_at, created_by)
-         VALUES (?, ?, ?, 'prior_payment', ?, ?, ?, 0, ?, ?, ?, ?)`
+         SELECT ?, ?, ?, 'prior_payment', ?, ?, ?, 0, ?, ?, ?, ? WHERE ${when.sql}`
       )
       .bind(
         newId('le_'),
@@ -692,14 +667,14 @@ export async function addBustedPaidHost(
         cleanText(args.note ?? null),
         `${args.clientEventId}:payment`,
         now,
-        args.actorLabel
+        args.actorLabel,
+        ...when.values
       ),
     db
       .prepare(
-        `UPDATE live_players SET status = 'busted', updated_at = ? WHERE game_id = ? AND player_id = ?`
+        `UPDATE live_players SET status = 'busted', updated_at = ? WHERE game_id = ? AND player_id = ? AND ${when.sql}`
       )
-      .bind(now, args.gameId, args.playerId),
-    bumpLiveGameStmt(db, args.gameId, now),
+      .bind(now, args.gameId, args.playerId, ...when.values),
     liveAuditStmt(db, {
       gameId: args.gameId,
       action: 'busted_paid_host',
@@ -712,11 +687,11 @@ export async function addBustedPaidHost(
       },
       clientEventId: args.clientEventId,
       createdAt: now,
-    }),
+    }, when),
+    bumpLiveGameStmt(db, args.gameId, now, when),
   ];
 
-  await batchIdempotent(db, stmts);
-  return loadRequiredSnapshot(db, args.gameId);
+  return commitCreation(db, args.gameId, stmts, applied);
 }
 
 export async function voidLiveEntry(
@@ -726,28 +701,22 @@ export async function voidLiveEntry(
   if (await auditEventExists(db, args.gameId, args.clientEventId)) {
     return loadRequiredSnapshot(db, args.gameId);
   }
-  await ensureActiveLiveGame(db, args.gameId);
-  const existing = await db
-    .prepare('SELECT * FROM live_entries WHERE game_id = ? AND id = ?')
-    .bind(args.gameId, args.entryId)
-    .first<Record<string, unknown>>();
-  if (!existing) {
-    throw new LiveValidationError(`No entry with id "${args.entryId}".`);
-  }
-  const entry = rowToLiveEntry(existing);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const when = activeRevision(snapshot.game);
+  const entry = snapshot.entries.find((row) => row.id === args.entryId);
+  if (!entry) throw new LiveValidationError(`No entry with id "${args.entryId}".`);
   if (entry.voidedAt !== null) return loadRequiredSnapshot(db, args.gameId);
 
-  const now = Date.now();
-  await db.batch([
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
+  await batchIdempotent(db, [
     db
       .prepare(
         `UPDATE live_entries
          SET voided_at = ?, voided_by = ?, void_reason = ?
-         WHERE game_id = ? AND id = ?`
+         WHERE game_id = ? AND id = ? AND ${when.sql}`
       )
-      .bind(now, args.actorLabel, cleanText(args.voidReason ?? null), args.gameId, args.entryId),
-    recalcPlayerStatusStmt(db, args.gameId, entry.playerId, now),
-    bumpLiveGameStmt(db, args.gameId, now),
+      .bind(now, args.actorLabel, cleanText(args.voidReason ?? null), args.gameId, args.entryId, ...when.values),
+    recalcPlayerStatusStmt(db, args.gameId, entry.playerId, now, when),
     liveAuditStmt(db, {
       gameId: args.gameId,
       action: 'void_entry',
@@ -755,7 +724,8 @@ export async function voidLiveEntry(
       payload: { entryId: args.entryId, playerId: entry.playerId },
       clientEventId: args.clientEventId,
       createdAt: now,
-    }),
+    }, when),
+    bumpLiveGameStmt(db, args.gameId, now, when),
   ]);
   return loadRequiredSnapshot(db, args.gameId);
 }
@@ -771,7 +741,8 @@ export async function addChipCheckpoint(
   if (await checkpointEventExists(db, args.gameId, args.clientEventId)) {
     return loadRequiredSnapshot(db, args.gameId);
   }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const when = activeRevision(snapshot.game);
   assertCents(args.amountCents, 'amountCents', true);
   if (
     !['set_bank_total', 'verify_table_count', 'verify_bank_count'].includes(args.checkpointType)
@@ -790,13 +761,13 @@ export async function addChipCheckpoint(
     throw new LiveValidationError('Set a total chip bank before verifying bank count.');
   }
   const delta = args.amountCents - expected;
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   const stmts: D1PreparedStatement[] = [
     db
       .prepare(
         `INSERT INTO live_chip_checkpoints
           (id, game_id, checkpoint_type, amount_cents, expected_cents, delta_cents, note, client_event_id, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
       )
       .bind(
         newId('lcc_'),
@@ -808,17 +779,18 @@ export async function addChipCheckpoint(
         cleanText(args.note ?? null),
         args.clientEventId,
         now,
-        args.actorLabel
+        args.actorLabel,
+        ...when.values
       ),
     args.checkpointType === 'set_bank_total'
       ? db
           .prepare(
             `UPDATE live_games
              SET total_chip_bank_cents = ?, version = version + 1, updated_at = ?
-             WHERE id = ?`
+             WHERE id = ? AND ${when.sql}`
           )
-          .bind(args.amountCents, now, args.gameId)
-      : bumpLiveGameStmt(db, args.gameId, now),
+          .bind(args.amountCents, now, args.gameId, ...when.values)
+      : bumpLiveGameStmt(db, args.gameId, now, when),
   ];
 
   await batchIdempotent(db, stmts);
@@ -832,14 +804,15 @@ export async function setLiveLedgerBalancing(
   if (await auditEventExists(db, args.gameId, args.clientEventId)) {
     return loadRequiredSnapshot(db, args.gameId);
   }
-  const snapshot = await loadActiveSnapshot(db, args.gameId);
+  const snapshot = await loadRequiredSnapshot(db, args.gameId);
+  const when = activeRevision(snapshot.game);
   const ledgerBalancing = parseLedgerBalancing(args.ledgerBalancing);
   if (ledgerBalancing.method === 'player' && !snapshot.players.some(
     (player) => player.playerId === ledgerBalancing.playerId && player.status !== 'removed'
   )) {
     throw new LiveValidationError('Select a player in the live game to absorb the discrepancy.');
   }
-  const now = Date.now();
+  const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   await batchIdempotent(db, [
     liveAuditStmt(db, {
       gameId: args.gameId,
@@ -848,11 +821,11 @@ export async function setLiveLedgerBalancing(
       payload: ledgerBalancing,
       clientEventId: args.clientEventId,
       createdAt: now,
-    }),
+    }, when),
     db.prepare(
       `UPDATE live_games SET ledger_balancing = ?, version = version + 1, updated_at = ?
-       WHERE id = ? AND status = 'active'`
-    ).bind(JSON.stringify(ledgerBalancing), now, args.gameId),
+       WHERE id = ? AND ${when.sql}`
+    ).bind(JSON.stringify(ledgerBalancing), now, args.gameId, ...when.values),
   ]);
   return loadRequiredSnapshot(db, args.gameId);
 }
@@ -864,6 +837,8 @@ export async function finalizeLiveGame(
     clientEventId: string;
     actorLabel: string | null;
     force?: boolean;
+    expectedVersion?: number;
+    confirmedPayments?: unknown;
     /** Round the final ledger to whole dollars (defaults on). */
     roundToDollars?: boolean;
     isolations?: ReadonlyArray<{ playerId: string; counterpartId: string }>;
@@ -873,16 +848,20 @@ export async function finalizeLiveGame(
   if (!existing) throw new LiveNotFoundError(`No live game with id "${args.gameId}".`);
   if (existing.game.status === 'finalized' && existing.game.finalizedGameId) {
     const game = await loadGame(db, existing.game.finalizedGameId);
-    if (!game) throw new LiveConflictError('Live game points at a missing finalized game.');
+    if (!game) throw new ConflictError('Live game points at a missing finalized game.');
+    checkConfirmedPayments(game.payments, args.confirmedPayments);
     return { game, redirectPath: `/g/${game.game.id}` };
   }
   if (existing.game.status === 'finalizing') {
-    throw new LiveConflictError('Live game is already finalizing.');
+    throw new ConflictError('Live game is already finalizing.');
   }
   if (existing.game.status !== 'active') {
     throw new LockedError(`Live game is ${existing.game.status}.`);
   }
 
+  if (args.expectedVersion !== undefined && args.expectedVersion !== existing.game.version) {
+    throw new ConflictError('Live game changed. Review the latest settlement.');
+  }
   const validation = validateLiveFinalization(existing, {
     pendingCount: 0,
     force: args.force === true,
@@ -898,16 +877,35 @@ export async function finalizeLiveGame(
   );
 
   const now = Date.now();
-  await db.batch([
-    db
-      .prepare(
-        `UPDATE live_games
-         SET status = 'finalizing', version = version + 1, updated_at = ?
-         WHERE id = ? AND status = 'active'`
-      )
-      .bind(now, args.gameId),
-    args.force === true
-      ? liveAuditStmt(db, {
+  const when = activeRevision(existing.game);
+  const { rows } = validation;
+  const adjustments = validation.adjustments.map((adj) => ({
+    fromPlayerId: adj.fromId,
+    toPlayerId: adj.toId,
+    amountCents: adj.amountCents,
+  }));
+  const finalized = await insertFinalizedGameSnapshot(db, {
+    id: args.gameId,
+    sourceKind: 'live',
+    confirmedPayments: args.confirmedPayments,
+    sourceRef: args.gameId,
+    sourceUnit: 'cents',
+    unitProvenance: 'user',
+    startedAt: existing.game.createdAt,
+    endedAt: now,
+    rows,
+    adjustments,
+    isolations,
+    aliases: [],
+    actorLabel: args.actorLabel,
+    note: existing.game.note,
+    ledgerBalancing: existing.game.ledgerBalancing,
+  }, {
+    when,
+    finish: (id) => {
+      const stmts: D1PreparedStatement[] = [];
+      if (args.force) {
+        stmts.push(liveAuditStmt(db, {
           gameId: args.gameId,
           action: 'force_finalize',
           actorLabel: args.actorLabel,
@@ -917,52 +915,14 @@ export async function finalizeLiveGame(
           },
           clientEventId: `${args.clientEventId}:force`,
           createdAt: now,
-        })
-      : noopStmt(db),
-  ]);
-
-  try {
-    const rows = validation.rows;
-    const adjustments = validation.adjustments.map((adj) => ({
-      fromPlayerId: adj.fromId,
-      toPlayerId: adj.toId,
-      amountCents: adj.amountCents,
-    }));
-    const finalized = await insertFinalizedGameSnapshot(db, {
-      id: args.gameId,
-      sourceKind: 'live',
-      sourceRef: args.gameId,
-      sourceUnit: 'cents',
-      unitProvenance: 'user',
-      startedAt: existing.game.createdAt,
-      endedAt: now,
-      rows,
-      adjustments,
-      isolations,
-      aliases: [],
-      paymentPreferences: [],
-      actorLabel: args.actorLabel,
-      note: existing.game.note,
-      ledgerBalancing: existing.game.ledgerBalancing,
-    });
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE live_games
-           SET status = 'finalized',
-               finalized_at = ?,
-               finalized_game_id = ?,
-               version = version + 1,
-               updated_at = ?
-           WHERE id = ?`
-        )
-        .bind(now, finalized.game.id, now, args.gameId),
-      liveAuditStmt(db, {
+        }, when));
+      }
+      stmts.push(liveAuditStmt(db, {
         gameId: args.gameId,
         action: 'finalize_live_game',
         actorLabel: args.actorLabel,
         payload: {
-          finalizedGameId: finalized.game.id,
+          finalizedGameId: id,
           rowCount: rows.length,
           adjustmentCount: adjustments.length,
           isolationCount: isolations.length,
@@ -971,20 +931,15 @@ export async function finalizeLiveGame(
         },
         clientEventId: args.clientEventId,
         createdAt: now,
-      }),
-    ]);
-    return { game: finalized, redirectPath: `/g/${finalized.game.id}` };
-  } catch (err) {
-    await db
-      .prepare(
-        `UPDATE live_games
-         SET status = 'active', version = version + 1, updated_at = ?
-         WHERE id = ? AND status = 'finalizing'`
-      )
-      .bind(Date.now(), args.gameId)
-      .run();
-    throw err;
-  }
+      }, when));
+      stmts.push(db.prepare(
+        `UPDATE live_games SET status = 'finalized', finalized_at = ?, finalized_game_id = ?,
+           version = version + 1, updated_at = ? WHERE id = ? AND ${when.sql}`
+      ).bind(now, id, now, args.gameId, ...when.values));
+      return stmts;
+    },
+  });
+  return { game: finalized, redirectPath: `/g/${finalized.game.id}` };
 }
 
 export function validateLiveIsolationRules(
@@ -993,7 +948,6 @@ export function validateLiveIsolationRules(
   input: ReadonlyArray<{ playerId: string; counterpartId: string }>
 ): IsolationRule[] {
   const playerIds = new Set(rows.map((row) => row.playerId));
-  const byPlayer = new Map<string, string>();
   for (const rule of input) {
     if (!playerIds.has(rule.playerId) || !playerIds.has(rule.counterpartId)) {
       throw new CreateFinalizedValidationError('Isolation rule references unknown player.');
@@ -1001,13 +955,8 @@ export function validateLiveIsolationRules(
     if (rule.playerId === rule.counterpartId) {
       throw new CreateFinalizedValidationError('Player cannot be isolated to themselves.');
     }
-    byPlayer.set(rule.playerId, rule.counterpartId);
   }
-
-  const rules = Array.from(byPlayer, ([playerId, counterpartId]) => ({
-    playerId,
-    counterpartId,
-  }));
+  const rules = normalizeLiveIsolations(input);
   const balances = applyAdjustments(rows, adjustments);
   const plan = buildSettlementPlan(balances, rules);
   if (plan.cyclePlayerIds.length > 0) {
@@ -1018,14 +967,7 @@ export function validateLiveIsolationRules(
 
 function validateEntryInput(
   snapshot: LiveGameSnapshot,
-  args: {
-    playerId: string;
-    entryType: LiveEntryType;
-    amountCents: number;
-    toPlayerId?: string | null;
-    paymentMethod?: LivePaymentMethod | null;
-    isFinal?: boolean;
-  }
+  args: LiveEntryInput
 ): void {
   if (!['buy_in', 'cash_out', 'prior_payment'].includes(args.entryType)) {
     throw new LiveValidationError('Invalid entry type.');
@@ -1054,87 +996,55 @@ function validateEntryInput(
     throw new LiveValidationError('Only prior payments may set toPlayerId.');
   }
   if (args.entryType === 'cash_out' && args.isFinal === true) {
-    ensureNoFinalCashout(snapshot, args.playerId);
+    validateFinalCashout(snapshot, args.playerId, args.finalBuyInId);
   }
 }
 
-function ensureNoFinalCashout(snapshot: LiveGameSnapshot, playerId: string): void {
-  const alreadyFinal = snapshot.entries.some(
-    (entry) =>
-      entry.playerId === playerId &&
-      entry.entryType === 'cash_out' &&
-      entry.isFinal &&
-      entry.voidedAt === null
-  );
+function validateFinalCashout(
+  snapshot: LiveGameSnapshot,
+  playerId: string,
+  finalBuyInId?: string | null
+): void {
+  if (finalBuyInId !== undefined && finalBuyInId !== latestBuyInId(snapshot.entries, playerId)) {
+    throw new LiveValidationError('Buy-in changed. Review the cashout before submitting it again.');
+  }
+  const alreadyFinal = snapshot.playerSummaries.find((p) => p.playerId === playerId)?.hasFinalCashout;
   if (alreadyFinal) {
     throw new LiveValidationError('Player already has a final cashout.');
   }
-}
-
-function statusUpdateForEntry(
-  db: D1Database,
-  gameId: string,
-  playerId: string,
-  entryType: LiveEntryType,
-  amountCents: number,
-  isFinal: boolean,
-  now: number
-): D1PreparedStatement {
-  if (entryType === 'cash_out' && isFinal) {
-    return db
-      .prepare(
-        `UPDATE live_players
-         SET status = ?, updated_at = ?
-         WHERE game_id = ? AND player_id = ?`
-      )
-      .bind(amountCents === 0 ? 'busted' : 'cashed_out', now, gameId, playerId);
-  }
-  if (entryType === 'buy_in') {
-    return db
-      .prepare(
-        `UPDATE live_players
-         SET status = CASE WHEN status IN ('busted', 'cashed_out') THEN 'active' ELSE status END,
-             updated_at = ?
-         WHERE game_id = ? AND player_id = ?`
-      )
-      .bind(now, gameId, playerId);
-  }
-  return noopStmt(db);
 }
 
 function recalcPlayerStatusStmt(
   db: D1Database,
   gameId: string,
   playerId: string,
-  now: number
+  now: number,
+  when: WriteCondition
 ): D1PreparedStatement {
-  return db
-    .prepare(
-      `UPDATE live_players
-       SET status = COALESCE(
-         (
-           SELECT CASE WHEN amount_cents = 0 THEN 'busted' ELSE 'cashed_out' END
-           FROM live_entries
-           WHERE game_id = ?
-             AND player_id = ?
-             AND entry_type = 'cash_out'
-             AND is_final = 1
-             AND voided_at IS NULL
-           ORDER BY created_at DESC
-           LIMIT 1
-         ),
-         CASE WHEN status IN ('busted', 'cashed_out') THEN 'active' ELSE status END
-       ),
-       updated_at = ?
-       WHERE game_id = ? AND player_id = ?`
-    )
-    .bind(gameId, playerId, now, gameId, playerId);
+  return db.prepare(
+    `UPDATE live_players
+     SET status = COALESCE(
+       (SELECT CASE WHEN entry_type = 'buy_in' THEN 'active'
+                    WHEN amount_cents = 0 THEN 'busted' ELSE 'cashed_out' END
+        FROM live_entries
+        WHERE game_id = ? AND player_id = ? AND voided_at IS NULL
+          AND (entry_type = 'buy_in' OR (entry_type = 'cash_out' AND is_final = 1))
+        ORDER BY created_at DESC, rowid DESC LIMIT 1),
+       CASE WHEN status IN ('busted', 'cashed_out') THEN 'active' ELSE status END
+     ), updated_at = ?
+     WHERE game_id = ? AND player_id = ? AND ${when.sql}`
+  ).bind(gameId, playerId, now, gameId, playerId, ...when.values);
 }
 
-function bumpLiveGameStmt(db: D1Database, gameId: string, now: number): D1PreparedStatement {
-  return db
-    .prepare('UPDATE live_games SET version = version + 1, updated_at = ? WHERE id = ?')
-    .bind(now, gameId);
+function bumpLiveGameStmt(
+  db: D1Database,
+  gameId: string,
+  now: number,
+  when: WriteCondition
+): D1PreparedStatement {
+  return db.prepare(
+    `UPDATE live_games SET version = version + 1, updated_at = ? WHERE id = ? AND ${when.sql}`
+  ).bind(now, gameId, ...when.values);
 }
 
 function liveAuditStmt(
@@ -1146,13 +1056,14 @@ function liveAuditStmt(
     payload: unknown;
     clientEventId: string | null;
     createdAt: number;
-  }
+  },
+  when: WriteCondition = { sql: '1', values: [] }
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO live_audit_log
         (id, game_id, action, actor_label, payload, client_event_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${when.sql}`
     )
     .bind(
       newId('lal_'),
@@ -1161,12 +1072,9 @@ function liveAuditStmt(
       args.actorLabel,
       JSON.stringify(args.payload ?? {}),
       args.clientEventId,
-      args.createdAt
+      args.createdAt,
+      ...when.values
     );
-}
-
-function noopStmt(db: D1Database): D1PreparedStatement {
-  return db.prepare('SELECT 1');
 }
 
 async function batchIdempotent(
@@ -1174,7 +1082,10 @@ async function batchIdempotent(
   stmts: D1PreparedStatement[]
 ): Promise<void> {
   try {
-    await db.batch(stmts);
+    const results = await db.batch(stmts);
+    if (!results.at(-1)?.meta.changes) {
+      throw new ConflictError('Live game changed. Sync the latest entries.');
+    }
   } catch (err) {
     const message = (err as Error).message ?? '';
     if (/UNIQUE/i.test(message) && /client_event_id/i.test(message)) {

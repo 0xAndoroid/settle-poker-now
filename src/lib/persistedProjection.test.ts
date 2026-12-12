@@ -97,6 +97,21 @@ describe('projectSettlementPlan', () => {
     expect(plan.isFullyBalanced).toBe(false);
   });
 
+  it('does not show an empty payment list as settled when a merge closes a cycle', () => {
+    const snap = baseSnap();
+    snap.players.push({ playerId: 'c', nickname: 'C', netCents: 0 });
+    snap.aliases = [{ playerId: 'c', aliasToPlayerId: 'a', createdAt: 0, createdBy: null }];
+    snap.isolations = [
+      { playerId: 'a', counterpartId: 'b', createdAt: 0 },
+      { playerId: 'b', counterpartId: 'c', createdAt: 0 },
+    ];
+    snap.payments = [];
+    expect(projectSettlementPlan(snap)).toMatchObject({
+      cyclePlayerIds: ['a', 'b'],
+      isFullyBalanced: false,
+    });
+  });
+
   it('preserves the `forced` flag on isolated-payment txns', () => {
     const snap = baseSnap();
     snap.payments = [

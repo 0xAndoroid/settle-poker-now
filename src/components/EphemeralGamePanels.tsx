@@ -1,4 +1,3 @@
-import type { Dispatch, SetStateAction } from 'react';
 import { AdjustmentsPanel } from './AdjustmentsPanel';
 import { AliasPanel } from './AliasPanel';
 import { IsolationPanel } from './IsolationPanel';
@@ -15,6 +14,7 @@ import type {
   LedgerUnit,
   ParsedLedger,
   PaymentPreference,
+  PaymentRail,
   SettlementPlan,
 } from '@/lib/types';
 
@@ -33,9 +33,9 @@ interface EphemeralPanelsProps {
   onAddAdjustment: (adj: Adjustment) => void;
   onRemoveAdjustment: (id: string) => void;
   paymentPreferences: PaymentPreference[];
-  onPaymentPreferencesChange: Dispatch<SetStateAction<PaymentPreference[]>>;
+  onPaymentPreferencesChange: (playerId: string, rail: PaymentRail | null) => void;
   isolations: IsolationRule[];
-  onIsolationsChange: Dispatch<SetStateAction<IsolationRule[]>>;
+  onIsolationsChange: (playerId: string, counterpartId: string | null) => void;
   note: string;
   onNoteChange: (next: string) => void;
   onFinalize: () => void | Promise<void>;
