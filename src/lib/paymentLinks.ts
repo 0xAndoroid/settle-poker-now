@@ -19,8 +19,6 @@
  *
  * Zelle has no cross-bank deep-link, so we just surface the handle for
  * the user to paste in their bank app — `formatZelleHandle` trims it.
- *
- * All functions are pure + synchronous + thoroughly unit-tested.
  */
 
 export const DEFAULT_PAYMENT_NOTE = 'dinner';

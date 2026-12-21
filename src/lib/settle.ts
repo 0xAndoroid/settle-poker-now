@@ -164,7 +164,7 @@ export function applyAdjustments(
   for (const adj of adjustments) {
     const from = byId.get(adj.fromId);
     const to = byId.get(adj.toId);
-    if (!from || !to) continue; // UI is responsible for stale references
+    if (!from || !to) continue;
     from.effectiveNetCents += adj.amountCents;
     to.effectiveNetCents -= adj.amountCents;
   }

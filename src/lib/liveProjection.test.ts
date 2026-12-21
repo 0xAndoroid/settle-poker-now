@@ -496,8 +496,6 @@ describe('mid-game finalize preview', () => {
     const result = validateLiveFinalization(snap);
     const sam = result.rows.find((row) => row.playerId === 'sam');
 
-    // Before the fix Sam's preview net was +100_000 (his +3_500 plus the
-    // entire 96_500 still on the table).
     expect(sam?.netCents).toBe(3_500);
     expect(result.proportionalAdjustments).toEqual([]);
     expect(result.ok).toBe(false);

@@ -55,9 +55,6 @@ export function PersistentGameView({
     recentSignatureRef.current = null;
   }, [gameId]);
 
-  // Project the persisted snapshot into the same shape the panels expect.
-  // Read-only: we render the ORIGINAL ledger (pre-modification players)
-  // and surface the post-mod settlement plan separately.
   const projection = useMemo(
     () => (state.game ? projectPersistedSnapshot(state.game) : null),
     [state.game]
