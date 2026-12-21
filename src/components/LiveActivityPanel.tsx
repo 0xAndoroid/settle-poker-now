@@ -75,7 +75,7 @@ export function LiveActivityPanel({
               {queueItems.map((item) => (
                 <div key={item.clientEventId} className="flex items-center justify-between gap-3">
                   <span className="ticker-label">{pendingLabel(item, playerName)}</span>
-                  <span className={item.status === 'error' || item.status === 'rejected' ? 'pill pill-loss' : 'pill'}>
+                  <span className={item.status === 'error' || item.status === 'failed' || item.status === 'rejected' ? 'pill pill-loss' : 'pill'}>
                     {item.status}
                   </span>
                 </div>
@@ -247,11 +247,6 @@ function pendingLabel(
       },
       playerName
     ).detail;
-  }
-  if (request.kind === 'busted_paid_host') {
-    return `${playerName(request.body.playerId)} busted and paid ${formatDollars(
-      request.body.amountCents
-    )}`;
   }
   if (request.kind === 'void_entry') return 'Voiding entry';
   return `Recording ${checkpointLabel(request.body.checkpointType).toLocaleLowerCase()}`;

@@ -1,33 +1,16 @@
 /**
  * POST /api/games
  *
- * Two creation modes — both go through the same endpoint:
- *
- *   1. **Legacy (no body.finalize):** body = { pokernowUrl, actorLabel? }.
- *      Fetches the PokerNow ledger, parses, snapshots to D1 with no
- *      modifications. Game is left UN-finalized. This path remains so
- *      old demo links keep working; nothing in the new UI calls it.
- *
- *   2. **Finalize-on-create (body.finalize === true):** body = {
- *        pokernowUrl, actorLabel?, finalize: true,
- *        adjustments?, isolations?, aliases?
- *      }.
- *      Same fetch + parse, but seeds the modifications and computes the
- *      final settlement plan in one D1 batch with `finalized_at` set
- *      at insert time. This is the only flow the post-rewire UI uses
- *      (clicked from the `[ FINALIZE › ]` button on the ephemeral view).
- *
- * The Pokernow URL is still re-fetched on the server even when the client
- * has the ledger in memory — the worker is the source of truth for the
- * ledger CSV (cents-mode detection is more reliable here, and we don't
- * want clients to lie about the player nets).
+ * Creates a finalized persistent game in one D1 batch (`body.finalize === true`):
+ * re-fetches the PokerNow ledger server-side, seeds modifications, computes the
+ * final settlement plan, and writes `finalized_at` at insert time.
  */
 
 import type { LedgerUnit, UnitProvenance } from '../../src/lib/types';
 import { parseLedgerCsv } from '../../src/lib/csv';
 import { extractGameId } from '../../src/lib/pokernow';
 import { parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
-import { createGame, createGameFinalized } from '../lib/db';
+import { createGameFinalized } from '../lib/db';
 import { detectCentsMode, fetchLedgerCsv } from '../lib/ledger-fetch';
 import {
   CORS_HEADERS,
@@ -129,34 +112,31 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
     return errorResponse(400, 'Not a recognizable PokerNow game URL.');
   }
 
-  const finalize = body.finalize === true;
-  if (!finalize && body.confirmedPayments !== undefined) {
-    return errorResponse(400, 'Confirmed payments require finalization.');
+  if (body.finalize !== true) {
+    return errorResponse(400, 'finalize must be true.');
   }
   const adjustments = body.adjustments ?? [];
   const isolations = body.isolations ?? [];
   const aliases = body.aliases ?? [];
   const paymentPreferences = body.paymentPreferences ?? [];
 
-  if (finalize) {
-    if (!Array.isArray(adjustments) || !adjustments.every(isValidAdjustment)) {
-      return errorResponse(
-        400,
-        'adjustments must be a list of {fromPlayerId,toPlayerId,amountCents}.'
-      );
-    }
-    if (!Array.isArray(isolations) || !isolations.every(isValidIsolation)) {
-      return errorResponse(400, 'isolations must be a list of {playerId,counterpartId}.');
-    }
-    if (!Array.isArray(aliases) || !aliases.every(isValidAlias)) {
-      return errorResponse(400, 'aliases must be a list of {playerId,aliasToPlayerId}.');
-    }
-    if (!Array.isArray(paymentPreferences) || !paymentPreferences.every(isValidPaymentPreference)) {
-      return errorResponse(400, 'paymentPreferences must be a list of {playerId,rail}.');
-    }
+  if (!Array.isArray(adjustments) || !adjustments.every(isValidAdjustment)) {
+    return errorResponse(
+      400,
+      'adjustments must be a list of {fromPlayerId,toPlayerId,amountCents}.'
+    );
+  }
+  if (!Array.isArray(isolations) || !isolations.every(isValidIsolation)) {
+    return errorResponse(400, 'isolations must be a list of {playerId,counterpartId}.');
+  }
+  if (!Array.isArray(aliases) || !aliases.every(isValidAlias)) {
+    return errorResponse(400, 'aliases must be a list of {playerId,aliasToPlayerId}.');
+  }
+  if (!Array.isArray(paymentPreferences) || !paymentPreferences.every(isValidPaymentPreference)) {
+    return errorResponse(400, 'paymentPreferences must be a list of {playerId,rail}.');
   }
 
-  const unitOverride = finalize ? body.unitOverride : null;
+  const unitOverride = body.unitOverride;
   if (unitOverride != null && unitOverride !== 'cents' && unitOverride !== 'dollars') {
     return errorResponse(400, 'unitOverride must be cents or dollars.');
   }
@@ -174,51 +154,33 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
 
   const note = typeof body.note === 'string' ? body.note : null;
 
-  if (finalize) {
-    try {
-      const snapshot = await createGameFinalized(ctx.env.DB, {
-        pokernowGameId,
-        sourceUnit: ledger.unit,
-        confirmedPayments: body.confirmedPayments,
-        unitProvenance: provenance,
-        startedAt: ledger.startedAt?.getTime() ?? null,
-        endedAt: ledger.endedAt?.getTime() ?? null,
-        rows: ledger.rows,
-        adjustments,
-        isolations,
-        aliases,
-        paymentPreferences,
-        roundToDollars: body.roundToDollars !== false,
-        ledgerBalancing: parseLedgerBalancing(body.ledgerBalancing),
-        actorLabel: body.actorLabel ?? null,
-        note,
-      });
-      return jsonResponse(
-        { id: snapshot.game.id, game: snapshot },
-        { status: 201, headers: { ...CORS_HEADERS, 'X-Game-Id': snapshot.game.id } }
-      );
-    } catch (err) {
-      const mapped = mapMutationError(err);
-      if (mapped) return mapped;
-      throw err;
-    }
+  try {
+    const snapshot = await createGameFinalized(ctx.env.DB, {
+      pokernowGameId,
+      sourceUnit: ledger.unit,
+      confirmedPayments: body.confirmedPayments,
+      unitProvenance: provenance,
+      startedAt: ledger.startedAt?.getTime() ?? null,
+      endedAt: ledger.endedAt?.getTime() ?? null,
+      rows: ledger.rows,
+      adjustments,
+      isolations,
+      aliases,
+      paymentPreferences,
+      roundToDollars: body.roundToDollars !== false,
+      ledgerBalancing: parseLedgerBalancing(body.ledgerBalancing),
+      actorLabel: body.actorLabel ?? null,
+      note,
+    });
+    return jsonResponse(
+      { id: snapshot.game.id, game: snapshot },
+      { status: 201, headers: { ...CORS_HEADERS, 'X-Game-Id': snapshot.game.id } }
+    );
+  } catch (err) {
+    const mapped = mapMutationError(err);
+    if (mapped) return mapped;
+    throw err;
   }
-
-  const snapshot = await createGame(ctx.env.DB, {
-    pokernowGameId,
-    sourceUnit: ledger.unit,
-    unitProvenance: provenance,
-    startedAt: ledger.startedAt?.getTime() ?? null,
-    endedAt: ledger.endedAt?.getTime() ?? null,
-    rows: ledger.rows,
-    actorLabel: body.actorLabel ?? null,
-    note,
-  });
-
-  return jsonResponse(
-    { id: snapshot.game.id, game: snapshot },
-    { status: 201, headers: { ...CORS_HEADERS, 'X-Game-Id': snapshot.game.id } }
-  );
 };
 
 

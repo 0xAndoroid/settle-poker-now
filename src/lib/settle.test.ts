@@ -370,15 +370,25 @@ describe('optimal subset-sum partition — counterexamples vs greedy', () => {
 });
 
 describe('optimal subset-sum partition — fuzz (50 random games at 6/10/14 players)', () => {
-  function randInt(min: number, max: number): number {
-    return Math.floor(Math.random() * (max - min + 1)) + min;
+  function mulberry32(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
   }
 
-  function randomBalanced(n: number): EffectiveBalance[] {
+  function randInt(rng: () => number, min: number, max: number): number {
+    return Math.floor(rng() * (max - min + 1)) + min;
+  }
+
+  function randomBalanced(rng: () => number, n: number): EffectiveBalance[] {
     const nets: number[] = [];
     let runningSum = 0;
     for (let i = 0; i < n - 1; i++) {
-      const v = randInt(-500, 500);
+      const v = randInt(rng, -500, 500);
       nets.push(v);
       runningSum += v;
     }
@@ -389,8 +399,9 @@ describe('optimal subset-sum partition — fuzz (50 random games at 6/10/14 play
   }
 
   it.each([6, 10, 14])('optimal ≤ greedy for %s-player games (×50 each)', (n) => {
+    const rng = mulberry32(0x5e771e00 + n);
     for (let i = 0; i < 50; i++) {
-      const bs = randomBalanced(n);
+      const bs = randomBalanced(rng, n);
       const plan = buildSettlementPlan(bs, []);
       const greedyCount = greedyTxnCount(bs);
       expect(

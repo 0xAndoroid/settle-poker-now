@@ -244,6 +244,9 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
       <SyncStatusPanel
         syncState={live.syncState}
         pendingCount={live.pendingCount}
+        failedItems={live.failedOutboxItems}
+        onRetryItem={live.retryOutboxItem}
+        onDiscardItem={live.discardOutboxItem}
         liveUrl={liveUrl}
         onToast={pushToast}
       />

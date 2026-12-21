@@ -45,9 +45,12 @@ export function useLiveGame(
 ): {
   state: LiveGameState;
   outboxItems: LiveOutboxItem[];
+  failedOutboxItems: LiveOutboxItem[];
   pendingCount: number;
   syncState: LiveSyncState;
   refresh: () => Promise<void>;
+  retryOutboxItem: (clientEventId: string) => Promise<void>;
+  discardOutboxItem: (clientEventId: string) => Promise<void>;
   setLedgerBalancing: (ledgerBalancing: LedgerBalancing) => Promise<void>;
   addPlayer: (name: string, isHost?: boolean) => Promise<void>;
   updatePlayer: (
@@ -76,6 +79,7 @@ export function useLiveGame(
   const abortRef = useRef<AbortController | null>(null);
   const version = useRef<number | null>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const lastRefreshErrorRef = useRef<string | null>(null);
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
 
@@ -84,6 +88,7 @@ export function useLiveGame(
       if (snapshot.game.id !== gameId || version.current === null) return;
       if (snapshot.game.version < version.current) return;
       version.current = snapshot.game.version;
+      lastRefreshErrorRef.current = null;
       if (source !== 'cache') void putCachedLiveSnapshot(snapshot);
       setState({
         status: 'success',
@@ -99,7 +104,17 @@ export function useLiveGame(
     [gameId]
   );
 
-  const { items, pendingCount, syncState, reload, queue: enqueue, flush } = useLiveOutbox(gameId, {
+  const {
+    items,
+    failedItems,
+    pendingCount,
+    syncState,
+    reload,
+    queue: enqueue,
+    flush,
+    retryItem,
+    discardItem,
+  } = useLiveOutbox(gameId, {
     actorLabel,
     snapshot: state.serverGame,
     onSnapshot: (snapshot) => acceptSnapshot(snapshot, 'mutation'),
@@ -130,7 +145,7 @@ export function useLiveGame(
     };
   }, [acceptSnapshot, gameId]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (opts?: { background?: boolean }) => {
     if (abortRef.current || version.current === null) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -156,7 +171,9 @@ export function useLiveGame(
               errorStatus: status,
             }
       );
-      onErrorRef.current?.(message);
+      const suppressToast = opts?.background === true && lastRefreshErrorRef.current === message;
+      lastRefreshErrorRef.current = message;
+      if (!suppressToast) onErrorRef.current?.(message);
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
     }
@@ -183,7 +200,7 @@ export function useLiveGame(
       if (data.type === 'snapshot') {
         acceptSnapshot(data.snapshot, 'peer');
       } else {
-        void reload().then(() => flush());
+        void reload().then(() => flush({ background: true }));
       }
     };
     return () => {
@@ -196,8 +213,8 @@ export function useLiveGame(
     let timer: number | null = null;
     const tick = () => {
       if (document.hidden || version.current === null) return;
-      void refresh();
-      void flush();
+      void refresh({ background: true });
+      void flush({ background: true });
     };
     const start = () => {
       if (timer !== null) return;
@@ -252,9 +269,12 @@ export function useLiveGame(
     () => ({
       state: projected,
       outboxItems: items,
+      failedOutboxItems: failedItems,
       pendingCount,
       syncState,
-      refresh,
+      refresh: () => refresh(),
+      retryOutboxItem: retryItem,
+      discardOutboxItem: discardItem,
       setLedgerBalancing: (ledgerBalancing: LedgerBalancing) =>
         enqueue({ kind: 'set_ledger_balancing', body: { ledgerBalancing } }),
       addPlayer: (name: string, isHost?: boolean) =>
@@ -281,6 +301,6 @@ export function useLiveGame(
       },
       finalize,
     }),
-    [enqueue, finalize, items, pendingCount, projected, refresh, state, syncState]
+    [discardItem, enqueue, failedItems, finalize, items, pendingCount, projected, refresh, retryItem, state, syncState]
   );
 }

@@ -40,6 +40,31 @@ export async function readJsonBody<T>(request: Request): Promise<
   }
 }
 
+export async function readOptionalJsonBody<T extends object>(request: Request): Promise<
+  | {
+      ok: true;
+      body: T;
+    }
+  | {
+      ok: false;
+      response: Response;
+    }
+> {
+  const raw = await request.text();
+  if (raw.trim() === '') {
+    return { ok: true, body: {} as T };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, response: errorResponse(400, 'Body must be a JSON object.') };
+    }
+    return { ok: true, body: parsed as T };
+  } catch {
+    return { ok: false, response: errorResponse(400, 'Body must be JSON.') };
+  }
+}
+
 export function textResponse(status: number, message: string): Response {
   return new Response(message, {
     status,

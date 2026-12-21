@@ -10,6 +10,7 @@
  */
 
 const CACHE_TTL_SECONDS = 60;
+const CSV_TIMEOUT_MS = 6000;
 const META_TIMEOUT_MS = 4000;
 
 export const GAME_ID_PATTERN = /^[A-Za-z0-9_-]{4,64}$/;
@@ -31,9 +32,12 @@ export async function fetchLedgerCsv(gameId: string): Promise<LedgerFetchResult>
   let lastBody = '';
 
   for (const target of candidates) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), CSV_TIMEOUT_MS);
     try {
       const upstream = await fetch(target, {
         redirect: 'follow',
+        signal: ctrl.signal,
         headers: {
           'User-Agent': 'settle.andrew.ee/0.4 (+https://settle.andrew.ee)',
           Accept: 'text/csv, text/plain;q=0.9, */*;q=0.5',
@@ -55,8 +59,15 @@ export async function fetchLedgerCsv(gameId: string): Promise<LedgerFetchResult>
       lastStatus = upstream.status;
       lastBody = await upstream.text().catch(() => '');
     } catch (err) {
-      lastStatus = 502;
-      lastBody = (err as Error).message;
+      if (ctrl.signal.aborted) {
+        lastStatus = 504;
+        lastBody = 'Upstream ledger request timed out.';
+      } else {
+        lastStatus = 502;
+        lastBody = (err as Error).message;
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
   return { csv: '', status: lastStatus, errorBody: lastBody };

@@ -5,7 +5,6 @@ import type {
   LiveChipCheckpointType,
   LiveEntryInput,
   LiveGameSnapshot,
-  LivePaymentMethod,
   LivePlayerStatus,
   PersistedGameSnapshot,
 } from './types';
@@ -101,17 +100,6 @@ export type LiveOutboxRequest =
     }
   | { kind: 'add_entry'; body: LiveEntryInput }
   | {
-      kind: 'busted_paid_host';
-      body: {
-        finalBuyInId?: string | null;
-        playerId: string;
-        amountCents: number;
-        toPlayerId?: string | null;
-        paymentMethod?: LivePaymentMethod | null;
-        note?: string | null;
-      };
-    }
-  | {
       kind: 'void_entry';
       entryId: string;
       body: { voidReason?: string | null };
@@ -168,17 +156,6 @@ export async function sendLiveOutboxRequest(
       signal,
       headers: headers(common),
       body: JSON.stringify({ ...args.request.body, clientEventId: args.clientEventId }),
-    });
-  } else if (args.request.kind === 'busted_paid_host') {
-    res = await fetch(`${base}/entries`, {
-      method: 'POST',
-      signal,
-      headers: headers(common),
-      body: JSON.stringify({
-        action: 'busted_paid_host',
-        ...args.request.body,
-        clientEventId: args.clientEventId,
-      }),
     });
   } else if (args.request.kind === 'void_entry') {
     res = await fetch(`${base}/entries/${encodeURIComponent(args.request.entryId)}`, {

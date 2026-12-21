@@ -1,9 +1,13 @@
 import { copyText } from '@/lib/clipboard';
 import type { LiveSyncState } from '@/hooks/useLiveOutbox';
+import type { LiveOutboxItem } from '@/lib/liveStorage';
 
 interface SyncStatusPanelProps {
   syncState: LiveSyncState;
   pendingCount: number;
+  failedItems?: ReadonlyArray<LiveOutboxItem>;
+  onRetryItem?: (clientEventId: string) => Promise<void>;
+  onDiscardItem?: (clientEventId: string) => Promise<void>;
   liveUrl: string;
   onToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
@@ -11,6 +15,9 @@ interface SyncStatusPanelProps {
 export function SyncStatusPanel({
   syncState,
   pendingCount,
+  failedItems = [],
+  onRetryItem,
+  onDiscardItem,
   liveUrl,
   onToast,
 }: SyncStatusPanelProps) {
@@ -56,6 +63,43 @@ export function SyncStatusPanel({
           <span className="ticker-label">unsynced</span>
           <span className="num font-bold">{pendingCount}</span>
         </div>
+        {failedItems.length > 0 && (
+          <div className="border-t border-line pt-3 space-y-2">
+            <span className="ticker-label-strong text-loss">
+              sync paused · {failedItems.length}
+            </span>
+            {failedItems.map((item) => (
+              <div
+                key={item.clientEventId}
+                className="border border-line bg-fill-1 p-2.5 space-y-2"
+              >
+                <p className="text-[12.5px] text-fg-dim break-words">
+                  {item.lastError ?? 'Could not sync this change.'}
+                </p>
+                <div className="flex items-center gap-2">
+                  {onRetryItem && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void onRetryItem(item.clientEventId)}
+                    >
+                      retry
+                    </button>
+                  )}
+                  {onDiscardItem && (
+                    <button
+                      type="button"
+                      className="btn btn-sm bg-transparent border-loss text-loss hover:bg-transparent hover:border-loss"
+                      onClick={() => void onDiscardItem(item.clientEventId)}
+                    >
+                      discard
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <button type="button" onClick={copy} className="btn h-11">
             copy link

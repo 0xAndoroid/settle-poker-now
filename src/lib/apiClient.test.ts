@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
-  addAdjustmentRemote,
   createFinalizedGame,
-  clearIsolationRemote,
-  removeAdjustmentRemote,
-  setIsolationRemote,
   setPaymentCompleted,
 } from './apiClient';
 import type { PersistedGameSnapshot } from './types';
@@ -119,52 +115,6 @@ describe('apiClient', () => {
       status: 404,
       message: 'No payment with id "ghost".',
     });
-  });
-
-  it.each([
-    [
-      'addAdjustmentRemote',
-      () =>
-        addAdjustmentRemote({
-          gameId: 'abc12345',
-          fromPlayerId: 'a',
-          toPlayerId: 'b',
-          amountCents: 100,
-          actorLabel: 'Andrew',
-        }),
-    ],
-    [
-      'removeAdjustmentRemote',
-      () =>
-        removeAdjustmentRemote({
-          gameId: 'abc12345',
-          adjustmentId: 'adj-1',
-          actorLabel: 'Andrew',
-        }),
-    ],
-    [
-      'setIsolationRemote',
-      () =>
-        setIsolationRemote({
-          gameId: 'abc12345',
-          playerId: 'a',
-          counterpartId: 'b',
-          actorLabel: 'Andrew',
-        }),
-    ],
-    [
-      'clearIsolationRemote',
-      () =>
-        clearIsolationRemote({
-          gameId: 'abc12345',
-          playerId: 'a',
-          actorLabel: 'Andrew',
-        }),
-    ],
-  ])('%s also returns the full snapshot', async (_name, runner) => {
-    fetchMock.mockResolvedValueOnce(okJson({ game: SAMPLE_SNAPSHOT }));
-    const result = await runner();
-    expect(result).toEqual(SAMPLE_SNAPSHOT);
   });
 
   it('ApiError surfaces non-JSON error bodies as text', async () => {

@@ -3,10 +3,9 @@
  *
  * Body:
  *   { clientEventId, playerId, entryType, amountCents, ... }
- *   { clientEventId, action: 'busted_paid_host', playerId, amountCents, ... }
  */
 
-import { LiveNotFoundError, addBustedPaidHost, addLiveEntry } from '../../../lib/live-db';
+import { LiveNotFoundError, addLiveEntry } from '../../../lib/live-db';
 import type { LiveEntryInput, LiveEntryType, LivePaymentMethod } from '../../../../src/lib/types';
 import {
   OPTIONS_NO_CONTENT,
@@ -25,7 +24,6 @@ interface Env {
 
 interface Body {
   clientEventId?: string;
-  action?: 'busted_paid_host';
   playerId?: string;
   entryType?: LiveEntryType;
   lossOffer?: LiveEntryInput['lossOffer'];
@@ -51,42 +49,29 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
     return errorResponse(400, 'amountCents is required.');
   }
   if (body.lossOffer !== undefined &&
-      (body.action !== undefined || body.entryType !== 'prior_payment' || !Number.isSafeInteger(body.amountCents))) {
+      (body.entryType !== 'prior_payment' || !Number.isSafeInteger(body.amountCents))) {
     return errorResponse(400, 'Invalid loss payment.');
   }
-  if (body.action !== 'busted_paid_host' && typeof body.entryType !== 'string') {
+  if (typeof body.entryType !== 'string') {
     return errorResponse(400, 'entryType is required.');
   }
 
   try {
     const actorLabel = readActorLabel(ctx.request);
-    const snapshot =
-      body.action === 'busted_paid_host'
-        ? await addBustedPaidHost(ctx.env.DB, {
-            gameId,
-            clientEventId,
-            actorLabel,
-            playerId: body.playerId,
-            finalBuyInId: body.finalBuyInId,
-            amountCents: Math.trunc(body.amountCents),
-            toPlayerId: body.toPlayerId ?? null,
-            paymentMethod: body.paymentMethod ?? null,
-            note: typeof body.note === 'string' ? body.note : null,
-          })
-        : await addLiveEntry(ctx.env.DB, {
-            gameId,
-            clientEventId,
-            actorLabel,
-            playerId: body.playerId,
-            finalBuyInId: body.finalBuyInId,
-            entryType: body.entryType as LiveEntryType,
-            lossOffer: body.lossOffer,
-            amountCents: Math.trunc(body.amountCents),
-            toPlayerId: body.toPlayerId ?? null,
-            paymentMethod: body.paymentMethod ?? null,
-            isFinal: body.isFinal === true,
-            note: typeof body.note === 'string' ? body.note : null,
-          });
+    const snapshot = await addLiveEntry(ctx.env.DB, {
+      gameId,
+      clientEventId,
+      actorLabel,
+      playerId: body.playerId,
+      finalBuyInId: body.finalBuyInId,
+      entryType: body.entryType as LiveEntryType,
+      lossOffer: body.lossOffer,
+      amountCents: Math.trunc(body.amountCents),
+      toPlayerId: body.toPlayerId ?? null,
+      paymentMethod: body.paymentMethod ?? null,
+      isFinal: body.isFinal === true,
+      note: typeof body.note === 'string' ? body.note : null,
+    });
     return jsonResponse({ game: snapshot }, { status: 201 });
   } catch (err) {
     if (err instanceof LiveNotFoundError) return errorResponse(404, err.message);

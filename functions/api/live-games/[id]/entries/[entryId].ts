@@ -12,6 +12,7 @@ import {
   mapMutationError,
   readActorLabel,
   readClientEventId,
+  readOptionalJsonBody,
 } from '../../../../lib/responses';
 
 interface Env {
@@ -29,12 +30,9 @@ export const onRequestOptions: PagesFunction<Env> = async () => OPTIONS_NO_CONTE
 export const onRequestDelete: PagesFunction<Env> = async (ctx) => {
   const gameId = (ctx.params.id as string).trim();
   const entryId = (ctx.params.entryId as string).trim();
-  let body: Body = {};
-  try {
-    body = (await ctx.request.json()) as Body;
-  } catch {
-    body = {};
-  }
+  const parsed = await readOptionalJsonBody<Body>(ctx.request);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.body;
   const clientEventId = readClientEventId(ctx.request, body);
   if (!clientEventId) return errorResponse(400, 'clientEventId is required.');
 

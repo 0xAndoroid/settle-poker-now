@@ -1,11 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import {
-  addAdjustment, addAlias, clearIsolation, createGame, createGameFinalized, finalizeGame,
-  loadGame, removeAdjustment, removeAlias, setIsolation, setPaymentCompleted, unfinalizeGame,
-} from './db';
-import { addBustedPaidHost, addLiveEntry, addLivePlayer, createLiveGame, deleteLiveGame, finalizeLiveGame, loadLiveGame,
+import { createGameFinalized, finalizeGame, loadGame } from './db';
+import { addLiveEntry, addLivePlayer, createLiveGame, deleteLiveGame, finalizeLiveGame, loadLiveGame,
   setLiveLedgerBalancing, voidLiveEntry } from './live-db';
 
 let sql: DatabaseSync;
@@ -59,8 +56,8 @@ function beforeWrite(competing: () => Promise<unknown>): D1Database {
 const row = (playerId: string, netCents: number) => ({
   playerId, nickname: playerId, netCents, buyInCents: 20_000, buyOutCents: 20_000 + netCents,
 });
-const ledger: Parameters<typeof createGame>[1] = {
-  pokernowGameId: 'fixture', sourceUnit: 'cents', unitProvenance: 'header',
+const ledger = {
+  pokernowGameId: 'fixture', sourceUnit: 'cents' as const, unitProvenance: 'header' as const,
   startedAt: 1, endedAt: 2, rows: [row('a', -10_000), row('b', 10_000)],
 };
 const alias = { playerId: 'x', aliasToPlayerId: 'a' };
@@ -91,25 +88,6 @@ it('balances winnings after merging, leaving an even player out of the plan', as
   expect(game.payments).toMatchObject([{ fromPlayerId: 'c', toPlayerId: 'b', amountCents: 5_000 }]);
 });
 
-it('keeps the source winnings after removing an alias from a corrected or rounded plan', async () => {
-  for (const [a, x, b, total] of [[200, 9800, -5000, 5000], [2, 120, -122, 100]]) {
-    const input = {
-      ...ledger, rows: [row('a', a), row('x', x), row('b', b)], roundToDollars: true,
-      adjustments: [], isolations: [], aliases: [], actorLabel: null,
-    };
-    const folded = await createGameFinalized(db, { ...input, aliases: [alias] });
-    expect(folded.payments).toMatchObject([{ fromPlayerId: 'b', toPlayerId: 'a', amountCents: total }]);
-    const args = { gameId: folded.game.id, actorLabel: null };
-    await unfinalizeGame(db, args);
-    const unfolded = await removeAlias(db, { ...args, playerId: 'x' });
-    const fresh = await createGameFinalized(db, input);
-    expect(unfolded.players).toEqual(expect.arrayContaining(fresh.players));
-    expect(unfolded.payments).toMatchObject(fresh.payments.map(({ fromPlayerId, toPlayerId, amountCents }) =>
-      ({ fromPlayerId, toPlayerId, amountCents })
-    ));
-  }
-});
-
 it('stores the same isolation it uses for a repeated payer', async () => {
   const game = await createGameFinalized(db, {
     ...ledger, rows: [...ledger.rows, row('c', 0)],
@@ -123,22 +101,6 @@ it('stores the same isolation it uses for a repeated payer', async () => {
 const cycleRules = [{ playerId: 'a', counterpartId: 'b' }, { playerId: 'b', counterpartId: 'x' }];
 const cycleLedger = { ...ledger, rows: [row('a', -6000), row('x', -4000), row('b', 10_000)] };
 
-it('keeps the consolidated payment when the opposite alias loses a race and retries', async () => {
-  const { game } = await createGame(db, cycleLedger);
-  const args = { gameId: game.id, actorLabel: 'fixture' };
-  const reverse = { ...args, playerId: 'a', aliasToPlayerId: 'x' };
-  const race = beforeWrite(async () => {
-    const merged = await addAlias(db, { ...args, ...alias });
-    await setPaymentCompleted(db, { ...args, paymentId: merged.payments[0].id, completed: true });
-  });
-  await expect(addAlias(race, reverse)).rejects.toMatchObject({ name: 'ConflictError' });
-  const paid = await loadGame(db, game.id);
-  expect(paid?.aliases).toMatchObject([alias]);
-  expect(paid?.payments).toMatchObject([{ amountCents: 10_000, completedBy: 'fixture' }]);
-  await expect(addAlias(db, reverse)).rejects.toThrow(/cycle/i);
-  expect(await loadGame(db, game.id)).toEqual(paid);
-});
-
 it('rejects a cyclic import even when the confirmation matches its empty plan', async () => {
   await expect(createGameFinalized(db, {
     ...cycleLedger, aliases: [alias], isolations: cycleRules, adjustments: [],
@@ -147,231 +109,32 @@ it('rejects a cyclic import even when the confirmation matches its empty plan', 
   expect(sql.prepare('SELECT id FROM games').all()).toHaveLength(0);
 });
 
-it('rejects whichever edit closes a private rule cycle, including a retry after a conflict', async () => {
-  const { game } = await createGame(db, cycleLedger);
-  const args = { gameId: game.id, actorLabel: 'fixture' };
-  await setIsolation(db, { ...args, ...cycleRules[0] });
-  const racing = beforeWrite(() => addAlias(db, { ...args, ...alias }));
-  await expect(setIsolation(racing, { ...args, ...cycleRules[1] }))
+it('refuses to retroactively finalize an incomplete legacy game or a stale revision', async () => {
+  sql.prepare(
+    `INSERT INTO games (id, pokernow_game_id, source_kind, source_unit, unit_provenance, started_at, ended_at, created_at, updated_at)
+     VALUES ('legacy1', 'fixture', 'pokernow', 'cents', 'header', 1, 2, 10, 10)`
+  ).run();
+  sql.prepare(
+    `INSERT INTO players (game_id, player_id, nickname, net_cents, buy_in_cents, buy_out_cents)
+     VALUES ('legacy1', 'a', 'a', -10000, 20000, 10000), ('legacy1', 'b', 'b', 10000, 20000, 30000)`
+  ).run();
+  sql.prepare(
+    `INSERT INTO isolation_rules (game_id, player_id, counterpart_id, created_at)
+     VALUES ('legacy1', 'a', 'b', 10), ('legacy1', 'b', 'a', 10)`
+  ).run();
+  await expect(finalizeGame(db, { gameId: 'legacy1', actorLabel: 'fixture', expectedUpdatedAt: 10 }))
+    .rejects.toThrow(/incomplete/i);
+
+  sql.prepare("DELETE FROM isolation_rules WHERE game_id = 'legacy1'").run();
+  sql.prepare(
+    `INSERT INTO payments (id, game_id, from_player_id, to_player_id, amount_cents, forced, position, created_at)
+     VALUES ('p1', 'legacy1', 'a', 'b', 10000, 0, 0, 10)`
+  ).run();
+  await expect(finalizeGame(db, { gameId: 'legacy1', actorLabel: 'fixture', expectedUpdatedAt: 9 }))
     .rejects.toMatchObject({ name: 'ConflictError' });
-  const merged = await loadGame(db, game.id);
-  const paid = await setPaymentCompleted(db, { ...args, paymentId: merged!.payments[0].id, completed: true });
-  await expect(setIsolation(db, { ...args, ...cycleRules[1] })).rejects.toThrow(/cycle/i);
-  expect(await loadGame(db, game.id)).toEqual(paid);
-
-  await removeAlias(db, { ...args, playerId: 'x' });
-  const chain = await setIsolation(db, { ...args, ...cycleRules[1] });
-  await expect(addAlias(db, { ...args, ...alias })).rejects.toThrow(/cycle/i);
-  expect(await loadGame(db, game.id)).toEqual(chain);
-});
-
-it('refuses to lock a legacy cycle and credits paid legs when its rules are cleared', async () => {
-  const { game } = await createGame(db, {
-    ...ledger, rows: [row('a', 6000), row('b', -1000), row('c', -5000), row('d', 1000), row('e', -1000)],
-  });
-  const args = { gameId: game.id, actorLabel: 'fixture' };
-  sql.prepare('DELETE FROM payments WHERE game_id = ?').run(game.id);
-  sql.prepare("INSERT INTO isolation_rules VALUES (?, 'a', 'b', 1), (?, 'b', 'a', 2)").run(game.id, game.id);
-  sql.prepare(`INSERT INTO payments
-    (id, game_id, from_player_id, to_player_id, amount_cents, position, completed_at, completed_by, created_at)
-    VALUES ('paid', ?, 'c', 'd', 1000, 0, 2, 'd', 1)`).run(game.id);
-  const old = await loadGame(db, game.id);
-  await expect(finalizeGame(db, args)).rejects.toThrow(/incomplete/i);
-  expect(await loadGame(db, game.id)).toEqual(old);
-  const repaired = await clearIsolation(db, { ...args, playerId: 'a' });
-  expect(repaired.players).toEqual(old!.players);
-  expect(repaired.payments).toEqual(expect.arrayContaining([
-    old!.payments[0],
-    expect.objectContaining({ fromPlayerId: 'b', toPlayerId: 'a', amountCents: 1000, completedAt: null }),
-    expect.objectContaining({ fromPlayerId: 'c', toPlayerId: 'a', amountCents: 4000, completedAt: null }),
-    expect.objectContaining({ fromPlayerId: 'e', toPlayerId: 'a', amountCents: 1000, completedAt: null }),
-  ]));
-  expect(repaired.payments).toHaveLength(4);
-  const cleared = await clearIsolation(db, { ...args, playerId: 'b' });
-  expect(cleared.payments).toContainEqual(old!.payments[0]);
-  expect(cleared.payments.filter((p) => p.fromPlayerId === 'c' && p.completedAt === null))
-    .toMatchObject([{ toPlayerId: 'a', amountCents: 4000 }]);
-  expect((await finalizeGame(db, args)).game.finalizedAt).not.toBeNull();
-});
-
-it('keeps a consolidated credit through a full alias clear without paying the recipient twice', async () => {
-  const { game } = await createGame(db, cycleLedger);
-  const args = { gameId: game.id, actorLabel: 'fixture' };
-  const merged = await addAlias(db, { ...args, ...alias });
-  const paid = await setPaymentCompleted(db, { ...args, paymentId: merged.payments[0].id, completed: true });
-  sql.prepare("INSERT INTO player_aliases VALUES (?, 'a', 'x', 1, NULL)").run(game.id);
-  await removeAlias(db, { ...args, playerId: 'a' });
-  const cleared = await removeAlias(db, { ...args, playerId: 'x' });
-  expect(cleared.payments).toMatchObject([
-    paid!.payments[0],
-    { fromPlayerId: 'x', toPlayerId: 'a', amountCents: 4000, completedAt: null },
-  ]);
-  expect((await finalizeGame(db, args)).game.finalizedAt).not.toBeNull();
-});
-
-it('reroutes a retained credit when only its zero-net alias changes target', async () => {
-  const { game } = await createGame(db, {
-    ...ledger, rows: [row('a', 0), row('x', -10_000), row('b', 10_000), row('c', 0)],
-  });
-  const args = { gameId: game.id, actorLabel: 'fixture' };
-  const merged = await addAlias(db, { ...args, ...alias });
-  const paid = await setPaymentCompleted(db, { ...args, paymentId: merged.payments[0].id, completed: true });
-  sql.prepare("INSERT INTO player_aliases VALUES (?, 'a', 'x', 1, NULL)").run(game.id);
-  await removeAlias(db, { ...args, playerId: 'x' });
-  const shifted = await addAlias(db, { ...args, playerId: 'a', aliasToPlayerId: 'c' });
-  expect(shifted.payments).toMatchObject([
-    paid!.payments[0],
-    { fromPlayerId: 'x', toPlayerId: 'c', amountCents: 10_000, completedAt: null },
-  ]);
-  expect((await finalizeGame(db, args)).game.finalizedAt).not.toBeNull();
-});
-
-it('stores raw edits without reopening paid routes when the canonical inputs are unchanged', async () => {
-  const isolation = { playerId: 'd', counterpartId: 'a' };
-  const game = await createGameFinalized(db, {
-    ...ledger, rows: [row('x', -4_000), row('a', -6_000), row('b', 10_000), row('c', 0), row('d', 0)],
-    aliases: [alias], isolations: [isolation], actorLabel: null,
-    adjustments: [{ fromPlayerId: 'x', toPlayerId: 'a', amountCents: 1_000 }],
-    paymentPreferences: [{ playerId: 'x', rail: 'venmo' }, { playerId: 'b', rail: 'zelle' }],
-  });
-  const args = { gameId: game.game.id, actorLabel: null };
-  await unfinalizeGame(db, args);
-  for (const payment of game.payments) {
-    await setPaymentCompleted(db, { ...args, paymentId: payment.id, completed: true });
-  }
-  const paid = await loadGame(db, args.gameId);
-  expect(paid?.payments).toHaveLength(2);
-  expect(paid?.payments.every((payment) => payment.completedAt !== null)).toBe(true);
-  await addAlias(db, { ...args, ...alias });
-  await setIsolation(db, { ...args, ...isolation });
-  await clearIsolation(db, { ...args, playerId: 'b' });
-  await removeAlias(db, { ...args, playerId: 'b' });
-  const replay = await removeAdjustment(db, { ...args, adjustmentId: 'missing' });
-  expect(replay.payments).toEqual(paid?.payments);
-  const removed = await removeAdjustment(db, { ...args, adjustmentId: game.adjustments[0].id });
-  expect(removed.adjustments).toHaveLength(0);
-  expect(removed.payments).toEqual(paid?.payments);
-  const redirected = await setIsolation(db, { ...args, playerId: 'd', counterpartId: 'x' });
-  expect(redirected.isolations).toMatchObject([{ playerId: 'd', counterpartId: 'x' }]);
-  expect(redirected.audit).toEqual(expect.arrayContaining([
-    expect.objectContaining({ action: 'remove_adjustment', payload: { adjustmentId: game.adjustments[0].id } }),
-    expect.objectContaining({ action: 'set_isolation', payload: { playerId: 'd', counterpartId: 'x' } }),
-  ]));
-  expect(redirected.payments).toEqual(paid?.payments);
-});
-
-it('rebuilds the plan when a rule or merged roster really changes', async () => {
-  const game = await createGame(db, {
-    ...ledger, rows: [...ledger.rows, row('c', 0), row('x', 0)],
-  });
-  const args = { gameId: game.game.id, actorLabel: null };
-  const isolated = await setIsolation(db, { ...args, playerId: 'a', counterpartId: 'c' });
-  expect(isolated.payments).toMatchObject([
-    { fromPlayerId: 'a', toPlayerId: 'c', forced: true },
-    { fromPlayerId: 'c', toPlayerId: 'b' },
-  ]);
-  const merged = await addAlias(db, { ...args, playerId: 'c', aliasToPlayerId: 'b' });
-  expect(merged.payments).toMatchObject([{ fromPlayerId: 'a', toPlayerId: 'b', forced: true }]);
-});
-
-it('reserves an unchanged payment before a colliding alias, whether open or paid', async () => {
-  for (const payer of ['b', 'c']) {
-    const rows = Object.entries({ a: -300, b: -300, c: -300, d: 200, e: 500, f: 200 })
-      .map(([id, net]) => ({ ...row(id, net * 100), buyInCents: 40_000, buyOutCents: 40_000 + net * 100 }));
-    const game = await createGame(db, { ...ledger, rows });
-    const args = { gameId: game.game.id, actorLabel: 'fixture' };
-    const candidates = game.payments.filter((p) => p.toPlayerId === 'f');
-    expect(candidates.map((p) => [p.fromPlayerId, p.amountCents])).toEqual([['b', 10_000], ['c', 10_000]]);
-    const paymentId = candidates.find((p) => p.fromPlayerId === payer)!.id;
-    const before = await setPaymentCompleted(db, { ...args, paymentId, completed: true });
-    const exact = before!.payments.find((p) => p.id === candidates[1].id)!;
-    const result = await addAlias(db, { ...args, playerId: 'b', aliasToPlayerId: 'c' });
-    expect(result.payments.find((p) => p.id === exact.id)).toMatchObject({
-      fromPlayerId: 'c', toPlayerId: 'f', amountCents: 10_000,
-      completedAt: exact.completedAt, completedBy: exact.completedBy,
-    });
-    const other = result.payments.filter((p) => p.id !== exact.id);
-    expect(other).toHaveLength(3);
-    expect(other.every((p) => !game.payments.some((old) => old.id === p.id) && p.completedAt === null)).toBe(true);
-  }
-});
-
-it('keeps the paid direct transfer whether a matching proxy leg came first or last', async () => {
-  for (const direct of ['z', 'a']) {
-    const game = await createGameFinalized(db, {
-      ...ledger, rows: [row('c', -10_000), row(direct, -10_000), row('b', 20_000), row('x', 0)],
-      actorLabel: null, adjustments: [], aliases: [], isolations: [],
-      paymentPreferences: [
-        { playerId: 'c', rail: 'venmo' }, { playerId: 'b', rail: 'zelle' }, { playerId: direct, rail: 'zelle' },
-      ],
-    });
-    const args = { gameId: game.game.id, actorLabel: 'fixture' };
-    await unfinalizeGame(db, args);
-    const incoming = game.payments.filter((p) => p.toPlayerId === 'b');
-    expect(incoming.map((p) => p.fromPlayerId)).toEqual(direct === 'z' ? ['x', 'z'] : ['a', 'x']);
-    const paymentId = incoming.find((p) => p.fromPlayerId === direct)!.id;
-    await setPaymentCompleted(db, { ...args, paymentId, completed: true });
-    const after = await addAlias(db, { ...args, playerId: 'x', aliasToPlayerId: direct });
-    expect(after.payments.filter((p) => p.completedAt !== null)).toMatchObject([
-      { id: paymentId, fromPlayerId: direct, toPlayerId: 'b', amountCents: 10_000, completedBy: 'fixture' },
-    ]);
-  }
-});
-
-it('carries a canonical-only payment once and starts a changed amount unpaid', async () => {
-  const game = await createGame(db, { ...ledger, rows: [row('x', -10_000), row('a', 0), row('b', 10_000)] });
-  const args = { gameId: game.game.id, actorLabel: 'fixture' };
-  const paymentId = game.payments[0].id;
-  await setPaymentCompleted(db, { ...args, paymentId, completed: true });
-  const merged = await addAlias(db, { ...args, ...alias });
-  expect(merged.payments).toMatchObject([
-    { id: paymentId, fromPlayerId: 'a', toPlayerId: 'b', amountCents: 10_000, completedAt: expect.any(Number) },
-  ]);
-  const changed = await addAdjustment(db, { ...args, fromPlayerId: 'a', toPlayerId: 'b', amountCents: 2000 });
-  expect(changed.payments).toMatchObject([{ amountCents: 8000, completedAt: null, completedBy: null }]);
-  expect(changed.payments[0].id).not.toBe(paymentId);
-});
-
-it('does not publish a stale plan or lose the matching completion during a rebuild', async () => {
-  const game = await createGame(db, ledger);
-  const args = { gameId: game.game.id, actorLabel: null };
-  const paymentId = game.payments[0].id;
-  const [edit, completion] = await Promise.allSettled([
-    setIsolation(db, { ...args, playerId: 'a', counterpartId: 'b' }),
-    setPaymentCompleted(db, { ...args, paymentId, completed: true }),
-  ]);
-  expect(completion.status).toBe('fulfilled');
-  expect(edit).toMatchObject({ status: 'rejected', reason: { name: 'ConflictError' } });
-  const saved = await loadGame(db, args.gameId);
-  expect(saved?.payments).toMatchObject([{ id: paymentId, completedAt: expect.any(Number) }]);
-});
-
-it('keeps the locked plan and the accepted adjustments in the same revision', async () => {
-  const game = await createGame(db, ledger);
-  const args = { gameId: game.game.id, actorLabel: null };
-  const add = (amountCents: number) =>
-    addAdjustment(db, { ...args, fromPlayerId: 'a', toPlayerId: 'b', amountCents });
-  const results = await Promise.allSettled([add(2_000), add(3_000)]);
-  await finalizeGame(db, args);
-  const locked = await loadGame(db, args.gameId);
-  await expect(add(500)).rejects.toMatchObject({ name: 'LockedError' });
-  const accepted = [2_000, 3_000].filter((_, i) => results[i].status === 'fulfilled');
-  expect(accepted.length).toBeGreaterThan(0);
-  expect(locked?.adjustments.map((a) => a.amountCents)).toEqual(accepted);
-  expect(locked?.payments[0].amountCents).toBe(10_000 - accepted.reduce((a, b) => a + b, 0));
-});
-
-it('does not lock or audit a plan if an intervening credit changed it', async () => {
-  const game = await createGame(db, ledger);
-  const args = { gameId: game.game.id, actorLabel: null };
-  const racing = beforeWrite(() => addAdjustment(db, {
-    ...args, fromPlayerId: 'a', toPlayerId: 'b', amountCents: 2_000,
-  }));
-  await expect(finalizeGame(racing, args)).rejects.toMatchObject({ name: 'ConflictError' });
-  const saved = await loadGame(db, args.gameId);
-  expect(saved?.payments[0].amountCents).toBe(8_000);
-  expect(saved?.game.finalizedAt).toBeNull();
-  expect(saved?.audit.some((e) => e.action === 'finalize')).toBe(false);
+  const locked = await finalizeGame(db, { gameId: 'legacy1', actorLabel: 'fixture', expectedUpdatedAt: 10 });
+  expect(locked.game.finalizedAt).not.toBeNull();
+  expect((await loadGame(db, 'legacy1'))?.game.finalizedAt).toBe(locked.game.finalizedAt);
 });
 
 async function table() {
@@ -491,20 +254,6 @@ it('returns the original player identity on replay beyond the visible audit hist
     .toMatchObject([{ playerId: created.game.hostPlayerId }]);
 });
 
-it('acknowledges both legs of a concurrent bust replay without accepting a second final', async () => {
-  const { guest, event } = await table();
-  const args = { ...event(), playerId: guest, amountCents: 10_000 };
-  const concurrent = beforeWrite(() => addBustedPaidHost(db, args));
-  const saved = await addBustedPaidHost(concurrent, args);
-  expect(saved.entries.filter((e) => e.clientEventId.startsWith(args.clientEventId)))
-    .toMatchObject([
-      { clientEventId: `${args.clientEventId}:cashout`, amountCents: 0 },
-      { clientEventId: `${args.clientEventId}:payment`, amountCents: 10_000 },
-    ]);
-  await expect(addBustedPaidHost(db, { ...args, ...event() }))
-    .rejects.toMatchObject({ name: 'LiveValidationError' });
-});
-
 it('requires a new confirmation after a balancing edit', async () => {
   const { event, add, guest } = await table();
   const preview = await add(guest, 'cash_out', 2_000);
@@ -514,7 +263,7 @@ it('requires a new confirmation after a balancing edit', async () => {
   expect(sql.prepare('SELECT id FROM games').all()).toHaveLength(0);
 });
 
-it('does not apply an old final or bust to a rebuy, but acknowledges the accepted event', async () => {
+it('does not apply an old final to a rebuy, but acknowledges the accepted event', async () => {
   const { gameId, guest, event, add } = await table();
   const before = await loadLiveGame(db, gameId);
   const finalBuyInId = before!.entries.find((entry) => entry.playerId === guest)!.id;
@@ -527,16 +276,9 @@ it('does not apply an old final or bust to a rebuy, but acknowledges the accepte
     .rejects.toMatchObject({ name: 'ConflictError' });
   const rebuy = await add(guest, 'buy_in', 5000);
   await expect(addLiveEntry(db, final)).rejects.toMatchObject({ name: 'LiveValidationError' });
-  const bust = { ...event(), playerId: guest, amountCents: 5000, finalBuyInId };
-  await expect(addBustedPaidHost(db, bust)).rejects.toMatchObject({ name: 'LiveValidationError' });
   const replay = await addLiveEntry(db, accepted);
   expect(replay.entries).toEqual(rebuy.entries);
   expect(replay.playerSummaries[1]).toMatchObject({ hasFinalCashout: false, cashOutCents: 8000 });
-  const current = { ...bust, finalBuyInId: rebuy.entries.at(-1)!.id };
-  const saved = await addBustedPaidHost(db, current);
-  expect(saved.playerSummaries[1].hasFinalCashout).toBe(true);
-  const next = await add(guest, 'buy_in', 2000);
-  expect((await addBustedPaidHost(db, current)).entries).toEqual(next.entries);
 });
 
 it('accepts only one concurrent final cashout for the same buy-in', async () => {

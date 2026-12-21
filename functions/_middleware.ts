@@ -35,7 +35,10 @@ const injectGameMeta: PagesFunction<Env> = async (ctx) => {
   }
 
   const gameId = match[1]!;
-  const snapshot = await loadGame(ctx.env.DB, gameId).catch(() => null);
+  const snapshot = await loadGame(ctx.env.DB, gameId).catch((err) => {
+    console.error(`og meta loadGame failed for ${gameId}`, err);
+    return null;
+  });
 
   // The static shell's validators say nothing about the current game revision.
   const headers = new Headers(ctx.request.headers);

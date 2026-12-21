@@ -176,27 +176,22 @@ describe('projectPending', () => {
     expect(resolveOutboxRequest(final.request, resolvedIds([buy])).state).toBe('rejected');
   });
 
-  it('applies a buy-in, bust and payment undo in dependency order when timestamps tie', () => {
+  it('applies a buy-in, cashout and undo in dependency order when timestamps tie', () => {
     const buy = outboxItem('z', 5000);
-    const bust: LiveOutboxItem = {
-      ...outboxItem('m', 5000),
-      request: { kind: 'busted_paid_host', body: {
-        playerId: 'kevin', toPlayerId: 'host', amountCents: 5000, finalBuyInId: 'pending_z',
+    const cashout: LiveOutboxItem = {
+      ...outboxItem('m', 0),
+      request: { kind: 'add_entry', body: {
+        playerId: 'kevin', entryType: 'cash_out', amountCents: 0, isFinal: true, finalBuyInId: 'pending_z',
       } },
     };
     const undo: LiveOutboxItem = {
       ...outboxItem('a', 0),
-      request: { kind: 'void_entry', entryId: 'pending_m:payment', body: {} },
+      request: { kind: 'void_entry', entryId: 'pending_m', body: {} },
     };
-    const table = snapshot([]);
-    table.game.hostPlayerId = 'host';
-    table.players[0]!.isHost = false;
-    table.players.push({ ...table.players[0]!, playerId: 'host', name: 'Host', isHost: true, sortOrder: 1 });
-    const projected = projectPending(table, [undo, bust, buy]);
+    const projected = projectPending(snapshot([]), [undo, cashout, buy]);
     expect(projected.entries).toMatchObject([
       { entryType: 'buy_in' },
-      { entryType: 'cash_out', isFinal: true },
-      { entryType: 'prior_payment', voidedAt: now },
+      { entryType: 'cash_out', isFinal: true, voidedAt: now },
     ]);
   });
 
@@ -209,11 +204,6 @@ describe('projectPending', () => {
     expect(resolveOutboxRequest(undo, resolvedIds([final])).state).toBe('pending');
     final.status = 'rejected';
     expect(resolveOutboxRequest(undo, resolvedIds([final])).state).toBe('rejected');
-    const compound: LiveOutboxItem = {
-      ...final, request: { kind: 'busted_paid_host', body: { playerId: 'kevin', amountCents: 5_000 } },
-    };
-    expect(resolveOutboxRequest({ ...undo, entryId: 'pending_final:payment' }, resolvedIds([compound])).state)
-      .toBe('rejected');
     final.status = 'synced';
     final.resolvedId = 'saved';
     expect(resolveOutboxRequest(undo, resolvedIds([final]))).toMatchObject({
@@ -289,37 +279,258 @@ describe('projectPending', () => {
     expect(projected.entries).toHaveLength(1);
   });
 
-  it('does not replay a busted_paid_host op the server persisted under suffixed ids', () => {
-    // The server splits busted_paid_host into two entries with
-    // `<clientEventId>:cashout` / `<clientEventId>:payment` event ids.
-    const cashout = {
-      ...entry('evt2:cashout', 'kevin', 0),
-      entryType: 'cash_out' as const,
-      isFinal: true,
-      clientEventId: 'evt2:cashout',
-    };
-    const payment = {
-      ...entry('evt2:payment', 'kevin', 5_000),
-      entryType: 'prior_payment' as const,
-      toPlayerId: 'kevin2',
-      clientEventId: 'evt2:payment',
-    };
-    const item: LiveOutboxItem = {
-      clientEventId: 'evt2',
-      gameId: 'live1',
-      request: {
-        kind: 'busted_paid_host',
-        body: { playerId: 'kevin', amountCents: 5_000, toPlayerId: 'kevin2' },
-      },
-      createdAt: now,
-      attempts: 1,
-      status: 'error',
-      lastError: 'network',
-    };
+});
 
-    const projected = projectPending(snapshot([cashout, payment]), [item]);
-    expect(projected.entries).toHaveLength(2);
-    const kevin = projected.playerSummaries.find((s) => s.playerId === 'kevin');
-    expect(kevin?.priorPaymentCents).toBe(5_000);
+describe('useLiveOutbox bounded retries and backoff', () => {
+  function setupOutboxHarness(initialRows: LiveOutboxItem[], onError?: (msg: string) => void) {
+    const rows = initialRows.map((r) => ({ ...r }));
+    const root = createRoot(document.createElement('div'));
+    let outbox!: ReturnType<typeof useLiveOutbox>;
+    const original = snapshot([]);
+    function Host() {
+      outbox = useLiveOutbox('live1', {
+        snapshot: original,
+        actorLabel: null,
+        onSnapshot: () => undefined,
+        onError,
+      });
+      return null;
+    }
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(storage, 'listLiveOutboxItems').mockImplementation(async () => rows.map((r) => ({ ...r })));
+    vi.spyOn(storage, 'putLiveOutboxItem').mockImplementation(async (item) => {
+      rows.push({ ...item });
+    });
+    vi.spyOn(storage, 'updateLiveOutboxItem').mockImplementation(async (id, patch) => {
+      const idx = rows.findIndex((r) => r.clientEventId === id);
+      if (idx !== -1) rows[idx] = { ...rows[idx]!, ...patch };
+    });
+    vi.spyOn(storage, 'deleteLiveOutboxItemsByIds').mockImplementation(async (ids) => {
+      const set = new Set(ids);
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (set.has(rows[i]!.clientEventId)) rows.splice(i, 1);
+      }
+    });
+    return {
+      rows,
+      render: () => act(async () => root.render(createElement(Host))),
+      getOutbox: () => outbox,
+      cleanup: () => {
+        act(() => root.unmount());
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+      },
+    };
+  }
+
+  it('enforces backoff, pauses exhausted items as failed, deduplicates background toasts, and supports retry/discard', async () => {
+    const errors: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ error: 'Temporary outage' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const harness = setupOutboxHarness([
+      {
+        ...outboxItem('evt1', 5_000),
+        attempts: 0,
+        status: 'pending',
+        lastError: null,
+        nextRetryAt: null,
+      },
+    ], (msg) => errors.push(msg));
+    try {
+      await harness.render();
+      // Initial effect flushed attempt 1 and set backoff; immediate background poll skips due to backoff.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(harness.rows[0]?.status).toBe('error');
+      expect(harness.rows[0]?.nextRetryAt).toBeGreaterThan(Date.now() - 100);
+      expect(errors).toEqual(['Temporary outage']);
+
+      await act(async () => {
+        await harness.getOutbox().flush({ background: true });
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Simulate remaining background retries after backoff elapses up to MAX_OUTBOX_ATTEMPTS.
+      for (let i = 1; i < storage.MAX_OUTBOX_ATTEMPTS; i++) {
+        harness.rows[0]!.nextRetryAt = Date.now() - 1;
+        await act(async () => {
+          await harness.getOutbox().flush({ background: true });
+        });
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(storage.MAX_OUTBOX_ATTEMPTS);
+      expect(harness.rows[0]?.status).toBe('failed');
+      expect(harness.getOutbox().failedItems).toHaveLength(1);
+      // Identical error on background poll retries did not re-fire the toast.
+      expect(errors).toEqual(['Temporary outage']);
+
+      // Further background flushes do not auto-retry failed items.
+      await act(async () => {
+        await harness.getOutbox().flush({ background: true });
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(storage.MAX_OUTBOX_ATTEMPTS);
+
+      // Explicit retry resets attempts and sends again.
+      fetchMock.mockResolvedValueOnce(Response.json({ game: snapshot([entry('evt1', 'kevin', 5_000)]) }));
+      await act(async () => {
+        await harness.getOutbox().retryItem('evt1');
+      });
+      expect(harness.rows[0]?.status).toBe('synced');
+      expect(harness.getOutbox().failedItems).toHaveLength(0);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('moves terminal 423 lock conflicts directly to failed and discards dependent items', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ error: 'Live game is finalized.' }), {
+        status: 423,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const buy: LiveOutboxItem = {
+      ...outboxItem('buy1', 5_000),
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+    };
+    const undo: LiveOutboxItem = {
+      ...outboxItem('undo1', 0),
+      request: { kind: 'void_entry', entryId: 'pending_buy1', body: {} },
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+    };
+    const harness = setupOutboxHarness([buy, undo]);
+    try {
+      await harness.render();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(harness.rows[0]?.status).toBe('failed');
+      expect(harness.rows[1]?.status).toBe('pending');
+
+      await act(async () => {
+        await harness.getOutbox().discardItem('buy1');
+      });
+      expect(harness.rows).toHaveLength(0);
+      expect(harness.getOutbox().failedItems).toHaveLength(0);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('preserves FIFO order by pausing later items while an earlier item is in backoff or failed', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ error: 'Temporary outage' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const first: LiveOutboxItem = {
+      ...outboxItem('first', 5_000),
+      createdAt: now,
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const second: LiveOutboxItem = {
+      ...outboxItem('second', 2_000),
+      createdAt: now + 1,
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([first, second]);
+    try {
+      await harness.render();
+      // First item failed and entered backoff; second item must not be sent out of order.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(harness.rows[0]?.status).toBe('error');
+      expect(harness.rows[1]?.status).toBe('pending');
+
+      await act(async () => {
+        await harness.getOutbox().flush({ background: true });
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(harness.rows[1]?.status).toBe('pending');
+
+      // Exhaust first item into failed state; second item still must not jump ahead.
+      for (let i = 1; i < storage.MAX_OUTBOX_ATTEMPTS; i++) {
+        harness.rows[0]!.nextRetryAt = Date.now() - 1;
+        await act(async () => {
+          await harness.getOutbox().flush({ background: true });
+        });
+      }
+      expect(harness.rows[0]?.status).toBe('failed');
+      expect(harness.rows[1]?.status).toBe('pending');
+      expect(fetchMock).toHaveBeenCalledTimes(storage.MAX_OUTBOX_ATTEMPTS);
+
+      await act(async () => {
+        await harness.getOutbox().flush({ background: true });
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(storage.MAX_OUTBOX_ATTEMPTS);
+      expect(harness.rows[1]?.status).toBe('pending');
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('promotes pre-existing exhausted error rows to failed so they surface with retry/discard controls', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const legacy: LiveOutboxItem = {
+      ...outboxItem('legacy1', 5_000),
+      attempts: storage.MAX_OUTBOX_ATTEMPTS,
+      status: 'error',
+      lastError: 'Old failure',
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([legacy]);
+    try {
+      await harness.render();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(harness.rows[0]?.status).toBe('failed');
+      expect(harness.getOutbox().failedItems).toHaveLength(1);
+      expect(harness.getOutbox().failedItems[0]?.clientEventId).toBe('legacy1');
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('does not surface an in-flight syncing item on its final attempt as failed', async () => {
+    let finish!: (response: Response) => void;
+    const inflight = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValueOnce(inflight);
+    vi.stubGlobal('fetch', fetchMock);
+    const item: LiveOutboxItem = {
+      ...outboxItem('finalAttempt', 5_000),
+      attempts: storage.MAX_OUTBOX_ATTEMPTS - 1,
+      status: 'error',
+      lastError: 'Temporary outage',
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([item]);
+    try {
+      await harness.render();
+      expect(harness.rows[0]?.status).toBe('syncing');
+      expect(harness.rows[0]?.attempts).toBe(storage.MAX_OUTBOX_ATTEMPTS);
+      expect(harness.getOutbox().failedItems).toHaveLength(0);
+
+      await act(async () => {
+        finish(Response.json({ game: snapshot([entry('finalAttempt', 'kevin', 5_000)]) }));
+        await inflight;
+      });
+      expect(harness.rows[0]?.status).toBe('synced');
+      expect(harness.getOutbox().failedItems).toHaveLength(0);
+    } finally {
+      harness.cleanup();
+    }
   });
 });

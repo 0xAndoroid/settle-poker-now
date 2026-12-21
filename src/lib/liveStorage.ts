@@ -1,7 +1,15 @@
 import type { LiveOutboxRequest } from './liveApiClient';
 import type { LiveGameSnapshot } from './types';
 
-export type LiveOutboxStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'rejected';
+export const MAX_OUTBOX_ATTEMPTS = 5;
+const BASE_OUTBOX_BACKOFF_MS = 2_000;
+const MAX_OUTBOX_BACKOFF_MS = 60_000;
+
+export function outboxBackoffMs(attempts: number): number {
+  return Math.min(MAX_OUTBOX_BACKOFF_MS, BASE_OUTBOX_BACKOFF_MS * 2 ** Math.max(0, attempts - 1));
+}
+
+export type LiveOutboxStatus = 'pending' | 'syncing' | 'synced' | 'error' | 'failed' | 'rejected';
 
 export interface LiveOutboxItem {
   clientEventId: string;
@@ -11,6 +19,7 @@ export interface LiveOutboxItem {
   attempts: number;
   status: LiveOutboxStatus;
   lastError: string | null;
+  nextRetryAt?: number | null;
   resolvedId?: string;
 }
 
@@ -18,9 +27,42 @@ export function isPending(item: LiveOutboxItem): boolean {
   return item.status !== 'synced' && item.status !== 'rejected';
 }
 
+export function isAutoRetryable(item: LiveOutboxItem, now = Date.now()): boolean {
+  if (item.status === 'synced' || item.status === 'rejected' || item.status === 'failed') {
+    return false;
+  }
+  if (item.nextRetryAt != null && item.nextRetryAt > now) return false;
+  return true;
+}
+
 function localIds(item: LiveOutboxItem): string[] {
-  const id = `pending_${item.clientEventId}`;
-  return item.request.kind === 'busted_paid_host' ? [id, `${id}:payment`] : [id];
+  return [`pending_${item.clientEventId}`];
+}
+
+export function findDependentEventIds(
+  items: ReadonlyArray<LiveOutboxItem>,
+  rootEventId: string
+): string[] {
+  const removed = new Set<string>([rootEventId]);
+  const removedLocalIds = new Set<string>([`pending_${rootEventId}`]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of items) {
+      if (removed.has(item.clientEventId)) continue;
+      let depends = false;
+      mapRequestIds(item.request, (id) => {
+        if (removedLocalIds.has(id)) depends = true;
+        return id;
+      });
+      if (depends) {
+        removed.add(item.clientEventId);
+        for (const id of localIds(item)) removedLocalIds.add(id);
+        changed = true;
+      }
+    }
+  }
+  return [...removed];
 }
 
 export function rejectDependencies(ids: Map<string, string | null>, item: LiveOutboxItem) {
@@ -75,9 +117,6 @@ export function resolvedIds(
   }
   for (const entry of snapshot.entries) {
     ids.set(`pending_${entry.clientEventId}`, entry.id);
-    if (entry.clientEventId.endsWith(':cashout')) {
-      ids.set(`pending_${entry.clientEventId.slice(0, -':cashout'.length)}`, entry.id);
-    }
   }
   return ids;
 }
@@ -114,8 +153,6 @@ function mapRequestIds(
     case 'void_entry':
       return { ...request, entryId: resolve(request.entryId) };
     case 'add_entry':
-      return { ...request, body: targets(request.body) };
-    case 'busted_paid_host':
       return { ...request, body: targets(request.body) };
     case 'set_ledger_balancing': {
       const { ledgerBalancing } = request.body;
@@ -273,6 +310,28 @@ export async function updateLiveOutboxItem(
       store.put({ ...existing, ...patch });
     };
     getReq.onerror = () => reject(getReq.error);
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      db.close();
+      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
+    };
+  });
+}
+
+export async function deleteLiveOutboxItemsByIds(
+  clientEventIds: ReadonlyArray<string>
+): Promise<void> {
+  if (!hasIndexedDb() || clientEventIds.length === 0) return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(OUTBOX_STORE, 'readwrite');
+    const store = transaction.objectStore(OUTBOX_STORE);
+    for (const id of clientEventIds) {
+      store.delete(id);
+    }
     transaction.oncomplete = () => {
       db.close();
       resolve();

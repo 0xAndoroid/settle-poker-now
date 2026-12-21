@@ -14,6 +14,7 @@ import {
   mapMutationError,
   readActorLabel,
   readClientEventId,
+  readOptionalJsonBody,
 } from '../lib/responses';
 
 interface Env {
@@ -32,12 +33,9 @@ interface Body {
 export const onRequestOptions: PagesFunction<Env> = async () => OPTIONS_NO_CONTENT;
 
 export const onRequestPost: PagesFunction<Env> = async (ctx) => {
-  let body: Body;
-  try {
-    body = (await ctx.request.json()) as Body;
-  } catch {
-    body = {};
-  }
+  const parsed = await readOptionalJsonBody<Body>(ctx.request);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.body;
 
   if (
     body.totalChipBankCents !== undefined &&

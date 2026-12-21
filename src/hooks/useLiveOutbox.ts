@@ -5,7 +5,12 @@ import {
   type LiveOutboxRequest,
 } from '@/lib/liveApiClient';
 import {
+  MAX_OUTBOX_ATTEMPTS,
+  deleteLiveOutboxItemsByIds,
+  findDependentEventIds,
+  isAutoRetryable,
   isPending,
+  outboxBackoffMs,
   pendingInDependencyOrder,
   rejectDependencies,
   resolvedIds,
@@ -15,6 +20,7 @@ import {
   putLiveOutboxItem,
   updateLiveOutboxItem,
   type LiveOutboxItem,
+  type LiveOutboxStatus,
 } from '@/lib/liveStorage';
 import { matchesLossOffer } from '@/lib/livePlayers';
 import { deriveLiveBankSummary, deriveLivePlayerSummaries, latestBuyInId } from '@/lib/liveProjection';
@@ -30,16 +36,24 @@ interface Options {
   broadcast?: () => void;
 }
 
+export interface FlushOptions {
+  background?: boolean;
+  ignoreBackoff?: boolean;
+}
+
 export function useLiveOutbox(
   gameId: string,
   options: Options
 ): {
   items: LiveOutboxItem[];
+  failedItems: LiveOutboxItem[];
   pendingCount: number;
   syncState: LiveSyncState;
   reload: () => Promise<void>;
   queue: (request: LiveOutboxRequest) => Promise<void>;
-  flush: () => Promise<void>;
+  flush: (opts?: FlushOptions) => Promise<void>;
+  retryItem: (clientEventId: string) => Promise<void>;
+  discardItem: (clientEventId: string) => Promise<void>;
 } {
   const [items, setItems] = useState<LiveOutboxItem[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -53,7 +67,7 @@ export function useLiveOutbox(
     setItems(rows);
   }, [gameId]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(async (opts?: FlushOptions) => {
     if (flushingRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setLastError('offline');
@@ -66,12 +80,13 @@ export function useLiveOutbox(
       const rows = await listLiveOutboxItems(gameId);
       setItems(rows);
       const ids = resolvedIds(rows, optionsRef.current.snapshot);
+      const now = Date.now();
       for (const item of pendingInDependencyOrder(rows)) {
         const key = `pending_${item.clientEventId}`;
         const saved = ids.get(key);
         if (saved) {
           await updateLiveOutboxItem(item.clientEventId, {
-            status: 'synced', resolvedId: saved, lastError: null,
+            status: 'synced', resolvedId: saved, nextRetryAt: null, lastError: null,
           });
           await reload();
           continue;
@@ -82,14 +97,28 @@ export function useLiveOutbox(
           rejectDependencies(ids, item);
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'rejected',
+            nextRetryAt: null,
             lastError: 'The referenced change was rejected.',
           });
           await reload();
           continue;
         }
+        if (item.status === 'failed') break;
+        if (item.attempts >= MAX_OUTBOX_ATTEMPTS) {
+          await updateLiveOutboxItem(item.clientEventId, {
+            status: 'failed',
+            nextRetryAt: null,
+            lastError: item.lastError ?? 'Sync paused after repeated failures.',
+          });
+          await reload();
+          break;
+        }
+        if (!opts?.ignoreBackoff && !isAutoRetryable(item, now)) break;
+        const nextAttempts = item.attempts + 1;
         await updateLiveOutboxItem(item.clientEventId, {
           status: 'syncing',
-          attempts: item.attempts + 1,
+          attempts: nextAttempts,
+          nextRetryAt: null,
           lastError: null,
         });
         await reload();
@@ -104,6 +133,7 @@ export function useLiveOutbox(
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'synced',
             resolvedId: ids.get(key) ?? undefined,
+            nextRetryAt: null,
             lastError: null,
           });
           optionsRef.current.onSnapshot(snapshot);
@@ -112,14 +142,31 @@ export function useLiveOutbox(
           const shortcut = request.kind === 'add_entry' && request.body.lossOffer !== undefined;
           const rejected = err instanceof ApiError &&
             (err.status === 400 || (shortcut && (err.status === 409 || err.status === 423)));
+          const terminal = !rejected && err instanceof ApiError && (
+            err.status === 404 ||
+            err.status === 423 ||
+            (err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429)
+          );
+          const exhausted = !rejected && !terminal && nextAttempts >= MAX_OUTBOX_ATTEMPTS;
+          const failed = terminal || exhausted;
           if (rejected) rejectDependencies(ids, item);
           const message = err instanceof Error ? err.message : 'Sync failed.';
+          const nextStatus: LiveOutboxStatus = rejected
+            ? 'rejected'
+            : failed
+              ? 'failed'
+              : 'error';
+          const nextRetryAt = nextStatus === 'error' ? Date.now() + outboxBackoffMs(nextAttempts) : null;
           await updateLiveOutboxItem(item.clientEventId, {
-            status: rejected ? 'rejected' : 'error',
+            status: nextStatus,
+            nextRetryAt,
             lastError: message,
           });
           setLastError(message);
-          optionsRef.current.onError?.(message);
+          const suppressToast = opts?.background === true && item.lastError === message;
+          if (!suppressToast) {
+            optionsRef.current.onError?.(message);
+          }
           if (!rejected) break;
         } finally {
           await reload();
@@ -150,6 +197,7 @@ export function useLiveOutbox(
         attempts: 0,
         status: 'pending',
         lastError: null,
+        nextRetryAt: null,
       };
       await putLiveOutboxItem(item);
       await reload();
@@ -159,40 +207,70 @@ export function useLiveOutbox(
     [flush, gameId, reload]
   );
 
+  const retryItem = useCallback(
+    async (clientEventId: string) => {
+      await updateLiveOutboxItem(clientEventId, {
+        status: 'pending',
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+      });
+      setLastError(null);
+      await reload();
+      optionsRef.current.broadcast?.();
+      await flush({ ignoreBackoff: true });
+    },
+    [flush, reload]
+  );
+
+  const discardItem = useCallback(
+    async (clientEventId: string) => {
+      const rows = await listLiveOutboxItems(gameId);
+      const idsToDelete = findDependentEventIds(rows, clientEventId);
+      await deleteLiveOutboxItemsByIds(idsToDelete);
+      setLastError(null);
+      await reload();
+      optionsRef.current.broadcast?.();
+    },
+    [gameId, reload]
+  );
+
   const waitingForSnapshot = options.snapshot === null;
   useEffect(() => {
     if (waitingForSnapshot) void reload();
-    else void flush();
+    else void flush({ background: true });
   }, [flush, reload, waitingForSnapshot]);
 
   useEffect(() => {
     const onOnline = () => {
-      void flush();
+      void flush({ background: true, ignoreBackoff: true });
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
   }, [flush]);
 
+  const failedItems = items.filter(
+    (item) => item.status === 'failed' || (item.status === 'error' && item.attempts >= MAX_OUTBOX_ATTEMPTS)
+  );
   const pendingCount = items.filter(isPending).length;
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const syncState: LiveSyncState = offline
     ? 'offline'
     : syncing
       ? 'syncing'
-      : lastError || items.some((item) => item.status === 'rejected')
+      : lastError || failedItems.length > 0 || items.some((item) => item.status === 'rejected')
         ? 'error'
         : pendingCount > 0
           ? 'unsynced'
           : 'online';
 
-  return { items, pendingCount, syncState, reload, queue, flush };
+  return { items, failedItems, pendingCount, syncState, reload, queue, flush, retryItem, discardItem };
 }
 
 function isFinalCashout(
   request: LiveOutboxRequest
-): request is Extract<LiveOutboxRequest, { kind: 'add_entry' | 'busted_paid_host' }> {
-  return request.kind === 'busted_paid_host' ||
-    (request.kind === 'add_entry' && request.body.entryType === 'cash_out' && request.body.isFinal === true);
+): request is Extract<LiveOutboxRequest, { kind: 'add_entry' }> {
+  return request.kind === 'add_entry' && request.body.entryType === 'cash_out' && request.body.isFinal === true;
 }
 
 export function projectPending(
@@ -212,12 +290,7 @@ export function projectPending(
   for (const event of snapshot.audit) {
     if (event.clientEventId) appliedEventIds.add(event.clientEventId);
   }
-  // busted_paid_host persists as TWO entries with suffixed event ids
-  // (functions/lib/live-db.ts), so match those alongside the bare id.
-  const serverApplied = (clientEventId: string) =>
-    appliedEventIds.has(clientEventId) ||
-    appliedEventIds.has(`${clientEventId}:cashout`) ||
-    appliedEventIds.has(`${clientEventId}:payment`);
+  const serverApplied = (clientEventId: string) => appliedEventIds.has(clientEventId);
   const pending = pendingInDependencyOrder(items).filter((item) => !serverApplied(item.clientEventId));
   if (pending.length === 0) return snapshot;
   const game = { ...snapshot.game };
@@ -275,30 +348,6 @@ export function projectPending(
         request.body.amountCents,
         request.body.isFinal === true
       );
-    } else if (request.kind === 'busted_paid_host') {
-      entries.push(
-        pendingEntry(snapshot.game.id, item, {
-          playerId: request.body.playerId,
-          entryType: 'cash_out',
-          amountCents: 0,
-          isFinal: true,
-        }),
-        pendingEntry(
-          snapshot.game.id,
-          {
-            ...item,
-            clientEventId: `${item.clientEventId}:payment`,
-          },
-          {
-            playerId: request.body.playerId,
-            entryType: 'prior_payment',
-            amountCents: request.body.amountCents,
-            toPlayerId: request.body.toPlayerId ?? game.hostPlayerId,
-            paymentMethod: request.body.paymentMethod ?? null,
-          }
-        )
-      );
-      applyPendingPlayerStatus(players, request.body.playerId, 'cash_out', 0, true);
     } else if (request.kind === 'void_entry') {
       const entry = entries.find((row) => row.id === request.entryId);
       if (entry) {
