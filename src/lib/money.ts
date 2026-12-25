@@ -1,14 +1,15 @@
-const dollarFormatter = new Intl.NumberFormat('en-US', {
+const cents = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
+const dollars = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
 export function centsFromDollarsString(input: string): number {
   const trimmed = input.trim().replace(/[$,\s]/g, '');
   if (!trimmed) return 0;
   const num = Number(trimmed);
   if (!Number.isFinite(num)) {
-    throw new Error(`Cannot parse "${input}" as a dollar amount`);
+    throw new Error('Enter an amount in dollars, like 40 or 12.50.');
   }
   return Math.round(num * 100);
 }
@@ -16,22 +17,20 @@ export function centsFromDollarsString(input: string): number {
 export interface FormatOptions {
   /** Show explicit + sign for positive values. Default false. */
   signed?: boolean;
-  /** Always show "$" prefix. Default true. */
+  /** Show the "$" prefix. Default true. */
   symbol?: boolean;
-  /** Always show two decimal places. Default true. */
-  fixedDecimals?: boolean;
 }
 
-export function formatDollars(cents: number, opts: FormatOptions = {}): string {
-  const { signed = false, symbol = true, fixedDecimals = true } = opts;
-  const sign = cents < 0 ? '-' : signed ? '+' : '';
-  const abs = Math.abs(cents) / 100;
-  const formatted = fixedDecimals
-    ? dollarFormatter.format(abs)
-    : abs.toLocaleString('en-US');
-  return `${sign}${symbol ? '$' : ''}${formatted}`;
+/** Whole amounts have no cents: `$1,234`, `$1,234.50`. */
+export function formatDollars(amountCents: number, opts: FormatOptions = {}): string {
+  const { signed = false, symbol = true } = opts;
+  const sign = amountCents < 0 ? '−' : signed && amountCents > 0 ? '+' : '';
+  const abs = Math.abs(amountCents);
+  const digits = (abs % 100 === 0 ? dollars : cents).format(abs / 100);
+  return `${sign}${symbol ? '$' : ''}${digits}`;
 }
 
-export function formatNet(cents: number): string {
-  return formatDollars(cents, { signed: true });
+/** Counted things with their noun: `1 player`, `6 payments`. */
+export function count(n: number, noun: string, plural = `${noun}s`): string {
+  return `${n.toLocaleString('en-US')} ${n === 1 ? noun : plural}`;
 }

@@ -1,54 +1,47 @@
+import { describeSplit } from '@/lib/ledgerBalancing';
 import { formatDollars } from '@/lib/money';
 import type { PersistedLedgerAdjustment } from '@/lib/persistedProjection';
-import type { PersistedGameSnapshot } from '@/lib/types';
-import { ledgerBalancingLabel } from '@/lib/ledgerBalancing';
+import type { LedgerBalancing, LedgerRow } from '@/lib/types';
+import { DifferenceShares } from './DifferenceShares';
 
 interface LedgerAdjustmentNoticeProps {
   adjustments: PersistedLedgerAdjustment[];
-  players: PersistedGameSnapshot['players'];
-  balancing?: PersistedGameSnapshot['game']['ledgerBalancing'];
+  /** The results as they were counted, one row per person. */
+  rows: LedgerRow[];
+  balancing?: LedgerBalancing;
 }
 
-export function LedgerAdjustmentNotice({ adjustments, players, balancing }: LedgerAdjustmentNoticeProps) {
-  const nameById = new Map(players.map((player) => [player.playerId, player.nickname]));
-  const rawDeltaCents = -adjustments.reduce((acc, adjustment) => acc + adjustment.amountCents, 0);
-  const rawDeltaLabel =
-    rawDeltaCents > 0
-      ? `${formatDollars(Math.abs(rawDeltaCents))} missing`
-      : `${formatDollars(Math.abs(rawDeltaCents))} surplus`;
+/** Why the results of a shared game are not exactly cash-out minus buy-in. */
+export function LedgerAdjustmentNotice({
+  adjustments,
+  rows,
+  balancing,
+}: LedgerAdjustmentNoticeProps) {
+  const moved = new Map(adjustments.map((a) => [a.playerId, a.amountCents]));
+  const deltaCents = -adjustments.reduce((acc, adjustment) => acc + adjustment.amountCents, 0);
+  const amount = formatDollars(Math.abs(deltaCents));
 
   return (
-    <section className="card" aria-label="Ledger adjustment">
-      <div className="card-header">
-        <span className="ticker-label-strong">ledger adjustment</span>
+    <section className="card" aria-labelledby="difference-heading">
+      <div className="card-head">
+        <h2 id="difference-heading">
+          {deltaCents === 0
+            ? 'Rounded to whole dollars'
+            : `${amount} ${deltaCents > 0 ? 'was missing' : 'was left over'}`}
+        </h2>
       </div>
-      <div className="px-4 py-3 text-[12.5px] text-fg-dim leading-relaxed border-b border-line">
-        {rawDeltaCents === 0 ? (
-          'Nets were rounded to whole dollars for settlement. Per-player changes are shown below.'
-        ) : (
-          <>
-            The raw ledger had <span className="num text-fg">{rawDeltaLabel}</span>.{' '}
-            {balancing
-              ? `The discrepancy was ${ledgerBalancingLabel(balancing, rawDeltaCents, players)} before settlement rounding. Net changes are shown below.`
-              : 'The balancing method was not recorded.'}
-          </>
-        )}
-      </div>
-      <div className="divide-y divide-line">
-        {adjustments.map((adjustment) => (
-          <div
-            key={adjustment.playerId}
-            className="px-4 py-2.5 flex items-center justify-between gap-3"
-          >
-            <span className="text-[13px] font-semibold">
-              {nameById.get(adjustment.playerId) ?? adjustment.playerId}
-            </span>
-            <span className="num text-[13px] text-fg">
-              {formatDollars(adjustment.amountCents, { signed: true })}
-            </span>
-          </div>
-        ))}
-      </div>
+      <p className="text-muted">
+        {deltaCents === 0
+          ? 'The payments have no cents, so some results moved a little.'
+          : balancing
+            ? describeSplit(balancing, deltaCents, rows)
+            : 'How it was split was not recorded.'}
+      </p>
+      <DifferenceShares
+        rows={rows}
+        moved={moved}
+        balancing={deltaCents === 0 ? undefined : balancing}
+      />
     </section>
   );
 }

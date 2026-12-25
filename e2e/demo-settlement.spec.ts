@@ -1,16 +1,25 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+/** Opens a player's settings from the results, does something there and closes them. */
+async function settings(page: Page, player: string, act: (sheet: ReturnType<Page['getByRole']>) => Promise<unknown>) {
+  await page.getByRole('region', { name: /^Results/ }).getByRole('button', { name: new RegExp(`^${player}`) }).click();
+  const sheet = page.getByRole('dialog', { name: player });
+  await act(sheet);
+  await sheet.getByRole('button', { name: 'Done' }).click();
+  await expect(sheet).toHaveCount(0);
+}
 
 test('the bundled demo ledger produces a payment plan', async ({ page }) => {
   await page.goto('/');
   const [ledger] = await Promise.all([
     page.waitForResponse('**/api/ledger?gameId=demo'),
-    page.getByRole('button', { name: /run with demo data/ }).click(),
+    page.getByRole('button', { name: 'Open the example' }).click(),
   ]);
   expect(await ledger.headerValue('x-demo-source')).toBe('fixture');
 
-  const payments = page.getByRole('region', { name: /^payments/ }).getByRole('listitem');
+  const payments = page.getByRole('region', { name: /^Payments/ }).getByRole('listitem');
   await expect(payments).toHaveCount(6);
-  await expect(payments.filter({ hasText: /Andrew\s*→\s*Kevin/ })).toContainText('$425.00');
+  await expect(payments.filter({ hasText: /Andrew\s*pays\s*Kevin/ })).toContainText('$425');
 });
 
 test('finalization binds the displayed header unit even without a manual override', async ({ page }) => {
@@ -24,10 +33,10 @@ test('finalization binds the displayed header unit even without a manual overrid
   }));
   await page.route('**/api/games', (route) => route.fulfill({ status: 409, json: { error: 'fixture' } }));
   await page.goto('/#' + btoa(JSON.stringify({ g: 'fixture' })));
-  await expect(page.getByRole('region', { name: /^payments/ })).toContainText('$3.00');
-  await page.getByRole('button', { name: /^Finalize the plan/ }).click();
+  await expect(page.getByRole('region', { name: /^Payments/ })).toContainText('$3');
+  await page.getByRole('button', { name: 'Get the shared link' }).click();
   const submitted = page.waitForRequest('**/api/games');
-  await page.getByRole('alertdialog').getByRole('button', { name: 'finalize' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Get the link' }).click();
   expect((await submitted).postDataJSON()).toMatchObject({
     unitOverride: 'cents',
     unitProvenance: 'header',
@@ -48,29 +57,39 @@ test('a merge keeps the inherited rail and lets the merged player clear a privat
     ].join('\n'),
   }));
   await page.goto('/#' + btoa(JSON.stringify({ g: 'fixture' })));
-  await page.getByLabel('Extra prefers only venmo').check();
-  await page.getByLabel('Bea prefers only zelle').check();
-  await page.getByLabel('Counterpart for Extra').selectOption('c');
-  await page.locator('#alias-from').selectOption('x');
-  await page.locator('#alias-to').selectOption('a');
-  await page.getByRole('button', { name: /^fold/ }).click();
-  await expect(page.getByLabel('Alex prefers only venmo')).toBeChecked();
-  await expect(page.getByLabel('Counterpart for Alex')).toHaveValue('c');
-  await page.getByLabel('Dan prefers only venmo').check();
-  await page.getByLabel('Counterpart for Dan').selectOption('c');
-  await page.getByLabel('Unfold Extra').click();
-  await expect(page.getByLabel('Extra prefers only venmo')).toBeChecked();
-  await expect(page.getByLabel('Counterpart for Extra')).toHaveValue('c');
-  await expect(page.getByLabel('Alex prefers only venmo')).not.toBeChecked();
-  await expect(page.getByLabel('Counterpart for Alex')).toHaveValue('');
-  await page.locator('#alias-from').selectOption('x');
-  await page.locator('#alias-to').selectOption('a');
-  await page.getByRole('button', { name: /^fold/ }).click();
-  await page.getByLabel('Counterpart for Alex').selectOption('b');
-  await page.getByLabel('Counterpart for Alex').selectOption('');
-  const payments = page.getByRole('region', { name: /^payments/ }).getByRole('listitem');
+  const rule = 'Settles only with';
+  const same = 'Same person as';
+  await settings(page, 'Extra', async (sheet) => {
+    await sheet.getByRole('radio', { name: 'Venmo' }).click();
+    await sheet.getByLabel(rule).selectOption('c');
+  });
+  await settings(page, 'Bea', (sheet) => sheet.getByRole('radio', { name: 'Zelle' }).click());
+  await settings(page, 'Extra', (sheet) => sheet.getByLabel(same).selectOption('a'));
+  await settings(page, 'Alex', async (sheet) => {
+    await expect(sheet.getByRole('radio', { name: 'Venmo' })).toBeChecked();
+    await expect(sheet.getByLabel(rule)).toHaveValue('c');
+  });
+  await settings(page, 'Dan', async (sheet) => {
+    await sheet.getByRole('radio', { name: 'Venmo' }).click();
+    await sheet.getByLabel(rule).selectOption('c');
+  });
+  await settings(page, 'Extra', async (sheet) => {
+    await sheet.getByLabel(same).selectOption('');
+    await expect(sheet.getByRole('radio', { name: 'Venmo' })).toBeChecked();
+    await expect(sheet.getByLabel(rule)).toHaveValue('c');
+  });
+  await settings(page, 'Alex', async (sheet) => {
+    await expect(sheet.getByRole('radio', { name: 'Any' })).toBeChecked();
+    await expect(sheet.getByLabel(rule)).toHaveValue('');
+  });
+  await settings(page, 'Extra', (sheet) => sheet.getByLabel(same).selectOption('a'));
+  await settings(page, 'Alex', async (sheet) => {
+    await sheet.getByLabel(rule).selectOption('b');
+    await sheet.getByLabel(rule).selectOption('');
+  });
+  const payments = page.getByRole('region', { name: /^Payments/ }).getByRole('listitem');
   await expect(payments).toHaveCount(2);
-  await expect(payments.filter({ hasText: /isolated/ })).toHaveCount(0);
+  await expect(payments.filter({ hasText: /Set by a rule/ })).toHaveCount(0);
 });
 
 test('an incomplete plan stays pending for the game and only the affected players', async ({ page }) => {
@@ -90,15 +109,39 @@ test('an incomplete plan stays pending for the game and only the affected player
   };
   await page.route('**/api/games/fixture1', (route) => route.fulfill({ json: { game } }));
   await page.goto('/');
-  const panel = page.getByRole('region', { name: /^payments/ });
-  for (const [id, status] of [['c', 'settlement pending'], ['d', "you're all settled"]] as const) {
+  const panel = page.getByRole('region', { name: /^Payments/ });
+  for (const [id, status] of [['c', 'Still open'], ['d', 'You are done']] as const) {
     await page.evaluate((playerId) => {
       localStorage.setItem('spn-identity:fixture1', JSON.stringify({ playerId, nickname: playerId }));
     }, id);
     await page.goto('/g/fixture1');
-    await expect(panel).toContainText(`you are ${id} · ${status}`);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(status);
+    await expect(page.locator('main')).toContainText(`You are ${id}.`);
     await expect(page).toHaveTitle(/^Settlement pending/);
-    await expect(page.getByRole('button', { name: /^finalize/i })).toBeDisabled();
-    await expect(panel).not.toContainText('1/1 settled');
+    await expect(page.getByRole('button', { name: 'Lock the payments' })).toBeDisabled();
+    await expect(panel).not.toContainText('1 of 1 paid');
   }
+});
+
+test('a link that is not from PokerNow says so, and typed payments survive a turned tablet', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('PokerNow link').fill('https://www.pokerstars.com/table/123');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('That is not a PokerNow game link');
+
+  await page.getByRole('button', { name: 'Open the example' }).click();
+  await page.getByRole('region', { name: 'Already paid' }).getByRole('button', { name: 'Add' }).click();
+  await page.getByLabel('Amount').fill('200');
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await expect(page.getByLabel('Amount')).toHaveValue('200');
+});
+
+test('a double press opens the sheet once and leaves it open', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open the example' }).click();
+  await page.getByRole('button', { name: 'Get the shared link' }).dblclick();
+  const sheet = page.getByRole('dialog', { name: 'Get the shared link' });
+  await expect(sheet).toHaveAttribute('data-open', 'true');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
 });

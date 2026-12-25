@@ -105,7 +105,7 @@ it('rejects a cyclic import even when the confirmation matches its empty plan', 
   await expect(createGameFinalized(db, {
     ...cycleLedger, aliases: [alias], isolations: cycleRules, adjustments: [],
     confirmedPayments: [], actorLabel: null,
-  })).rejects.toThrow(/cycle/i);
+  })).rejects.toThrow(/contradict/);
   expect(sql.prepare('SELECT id FROM games').all()).toHaveLength(0);
 });
 
@@ -123,7 +123,7 @@ it('refuses to retroactively finalize an incomplete legacy game or a stale revis
      VALUES ('legacy1', 'a', 'b', 10), ('legacy1', 'b', 'a', 10)`
   ).run();
   await expect(finalizeGame(db, { gameId: 'legacy1', actorLabel: 'fixture', expectedUpdatedAt: 10 }))
-    .rejects.toThrow(/incomplete/i);
+    .rejects.toThrow(/not complete/);
 
   sql.prepare("DELETE FROM isolation_rules WHERE game_id = 'legacy1'").run();
   sql.prepare(

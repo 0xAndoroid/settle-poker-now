@@ -1,43 +1,63 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChipBankPanel } from './ChipBankPanel';
-import { HostRecoveryPanel } from './HostRecoveryPanel';
-import { LiveActivityPanel } from './LiveActivityPanel';
-import { LiveFinalizePanel } from './LiveFinalizePanel';
-import { LivePlayersPanel } from './LivePlayersPanel';
-import { LiveIsolationRulesPanel } from './LiveIsolationRulesPanel';
-import { LivePriorPaymentsPanel } from './LivePriorPaymentsPanel';
-import { MobileTabs, type LiveTabKey } from './MobileTabs';
-import { SyncStatusPanel } from './SyncStatusPanel';
-import { CenteredStatusCard } from './CenteredStatusCard';
-import type { TickerItem } from './Masthead';
-import { useLiveGame } from '@/hooks/useLiveGame';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
-import { deleteLiveGameRemote } from '@/lib/liveApiClient';
-import { clearLiveGameLocalState, resolvedIds } from '@/lib/liveStorage';
-import { normalizeLiveIsolations } from '@/lib/liveProjection';
-import { formatDollars } from '@/lib/money';
-import { gamePath, navigate } from '@/lib/routing';
+import { useLiveGame } from '@/hooks/useLiveGame';
+import type { PushToast } from '@/hooks/useToast';
+import { describeInPlay } from '@/lib/chips';
+import { cn } from '@/lib/cn';
+import { formatDay } from '@/lib/dates';
 import { errorMessage } from '@/lib/errors';
+import { deleteLiveGameRemote } from '@/lib/liveApiClient';
+import { describeChange } from '@/lib/liveHistory';
+import { activeLivePlayers } from '@/lib/livePlayers';
+import { latestBuyInId, normalizeLiveIsolations } from '@/lib/liveProjection';
+import { clearLiveGameLocalState, isPending, resolvedIds } from '@/lib/liveStorage';
+import { count, formatDollars } from '@/lib/money';
+import { motionAllowed } from '@/lib/motion';
 import {
   buildLiveRecentGameEntry,
   getRecentGamesStorage,
   markRecentGameMissing,
   upsertRecentGame,
 } from '@/lib/recentGames';
-import type { IsolationRule, LiveSettlementChoice } from '@/lib/types';
+import { gamePath, liveGamePath, navigate } from '@/lib/routing';
+import type {
+  IsolationRule,
+  LiveGameSnapshot,
+  LiveSettlementChoice,
+  PersistedGameSnapshot,
+} from '@/lib/types';
+import { AlreadyPaidPanel } from './AlreadyPaidPanel';
+import { Amount } from './Amount';
+import { ChipBankPanel } from './ChipBankPanel';
+import { FailedChangesPanel } from './FailedChangesPanel';
+import { Hero } from './Hero';
+import { LiveActivityPanel } from './LiveActivityPanel';
+import type { LiveEntryMode } from './LiveEntryForm';
+import { LiveFinishPanel } from './LiveFinishPanel';
+import { LivePlayersPanel, type OpenEntry } from './LivePlayersPanel';
+import { LiveRulesPanel } from './LiveRulesPanel';
+import { LiveTablePanel } from './LiveTablePanel';
+import { LoadProblem } from './LoadProblem';
+import { Page, TabbedPanels } from './Page';
+import { ShareButtons } from './ShareButtons';
+import { SkeletonPage } from './SkeletonPage';
+import { StatusCard } from './StatusCard';
 
 interface LiveGameViewProps {
   gameId: string;
-  onTickerChange: (ticker: TickerItem[] | undefined) => void;
-  pushToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  /** Takes the finished game along to its page. */
+  onFinished: (game: PersistedGameSnapshot) => void;
+  pushToast: PushToast;
   confirm: ConfirmFn;
 }
 
-export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: LiveGameViewProps) {
+type Tab = 'table' | 'bank' | 'paid' | 'log';
+
+export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGameViewProps) {
   const live = useLiveGame(gameId, {
     onError: (message) => pushToast(message, 'error'),
   });
-  const [finalizing, setFinalizing] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [roundToDollars, setRoundToDollars] = useState(true);
   const [localRules, setIsolations] = useState<IsolationRule[]>([]);
@@ -46,20 +66,15 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
     [live.outboxItems, live.state.serverGame]
   );
   const isolations = useMemo(() => normalizeLiveIsolations(localRules, ids), [localRules, ids]);
-  const [activeTab, setActiveTab] = useState<LiveTabKey>('table');
+  const [tab, setTab] = useState<Tab>('table');
+  const [entry, setEntry] = useState<OpenEntry | null>(null);
+  /** The card to bring into view once its tab is showing. */
+  const [target, setTarget] = useState<string | null>(null);
   const recentVisitAtRef = useRef<number | null>(null);
   const recentSignatureRef = useRef<string | null>(null);
 
   const snapshot = live.state.game;
-  const liveUrl = useMemo(() => {
-    if (typeof window === 'undefined') return `/live/${gameId}`;
-    return `${window.location.origin}/live/${gameId}`;
-  }, [gameId]);
-
-  const bankIssues = snapshot
-    ? (snapshot.bankSummary.latestTableDeltaCents ? 1 : 0) +
-      (snapshot.bankSummary.latestBankDeltaCents ? 1 : 0)
-    : 0;
+  const liveUrl = `${window.location.origin}${liveGamePath(gameId)}`;
 
   useEffect(() => {
     recentVisitAtRef.current = null;
@@ -75,52 +90,33 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
   useEffect(() => {
     if (!snapshot) return;
     recentVisitAtRef.current ??= Date.now();
-    const entry = buildLiveRecentGameEntry({
+    const recent = buildLiveRecentGameEntry({
       snapshot,
       visitedAt: recentVisitAtRef.current,
     });
-    const signature = `${entry.id}:${entry.label}:${entry.status}`;
+    const signature = `${recent.id}:${recent.label}:${recent.status}`;
     if (recentSignatureRef.current === signature) return;
     recentSignatureRef.current = signature;
-    upsertRecentGame(getRecentGamesStorage(), entry);
+    upsertRecentGame(getRecentGamesStorage(), recent);
   }, [snapshot]);
 
   useEffect(() => {
-    if (!snapshot) {
-      onTickerChange(undefined);
-      if (typeof document !== 'undefined') {
-        document.title = `Live · ${gameId} · settle.andrew.ee`;
-      }
-      return;
-    }
-    const ticker: TickerItem[] = [
-      { label: 'live', value: snapshot.game.status, tone: 'live' },
-      { label: 'players', value: String(snapshot.players.length) },
-      {
-        label: 'in play',
-        value: formatDollars(snapshot.bankSummary.chipsInPlayCents),
-      },
-      ...(live.pendingCount > 0
-        ? ([
-            { label: 'unsynced', value: String(live.pendingCount), tone: 'accent' },
-          ] satisfies TickerItem[])
-        : []),
-      ...(bankIssues > 0
-        ? ([{ label: 'bank', value: 'off', tone: 'loss' }] satisfies TickerItem[])
-        : []),
-    ];
-    onTickerChange(ticker);
-    if (typeof document !== 'undefined') {
-      document.title = `Live · ${snapshot.players.length} players · ${formatDollars(
-        snapshot.bankSummary.chipsInPlayCents,
-        { fixedDecimals: false }
-      )} in play`;
-    }
-  }, [bankIssues, gameId, live.pendingCount, onTickerChange, snapshot]);
+    if (!snapshot) return;
+    const { amountCents, short } = describeInPlay(snapshot.bankSummary.chipsInPlayCents);
+    document.title = `Live · ${count(snapshot.players.length, 'player')} · ${formatDollars(amountCents)} ${short}`;
+  }, [snapshot]);
 
-  const handleFinalize = useCallback(
+  useEffect(() => {
+    if (!target) return;
+    document
+      .getElementById(target)
+      ?.scrollIntoView({ block: 'center', behavior: motionAllowed() ? 'smooth' : 'instant' });
+    setTarget(null);
+  }, [target]);
+
+  const handleFinish = useCallback(
     async (choice: LiveSettlementChoice) => {
-      setFinalizing(true);
+      setFinishing(true);
       try {
         const result = await live.finalize(choice);
         if (result) {
@@ -140,24 +136,59 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
               })
             );
           }
-          pushToast('live game finalized', 'success');
+          onFinished(result.game);
           navigate(result.redirectPath);
         }
       } finally {
-        setFinalizing(false);
+        setFinishing(false);
       }
     },
-    [live, pushToast, snapshot]
+    [live, onFinished, snapshot]
   );
 
-  const handleDelete = useCallback(async () => {
+  if (live.state.status === 'loading' && !snapshot) {
+    return <SkeletonPage label="Loading the table" late />;
+  }
+  if (!snapshot) {
+    return (
+      <LoadProblem
+        missing={live.state.errorStatus === 404}
+        what="table"
+        message={live.state.error}
+        onRetry={live.refresh}
+        onStart={() => navigate('/')}
+      />
+    );
+  }
+
+  const { game, players, entries } = snapshot;
+
+  if (game.status === 'finalized' && game.finalizedGameId) {
+    return (
+      <StatusCard
+        tone="green"
+        title="This game is finished"
+        body={`${formatDay(game.finalizedAt ?? game.updatedAt)}, ${count(players.length, 'player')}`}
+      >
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => navigate(gamePath(game.finalizedGameId!))}
+        >
+          See who pays whom
+        </button>
+      </StatusCard>
+    );
+  }
+
+  const handleDelete = async () => {
     const confirmed = await confirm({
-      title: 'Delete this live game?',
-      confirmLabel: 'delete game',
+      title: 'Delete this table?',
+      confirmLabel: 'Delete',
       tone: 'danger',
       body: (
         <p>
-          Are you sure? This will permanently delete the game and all recorded data.
+          This deletes the table and everything in it for everyone. It can’t be undone.
         </p>
       ),
     });
@@ -166,167 +197,225 @@ export function LiveGameView({ gameId, onTickerChange, pushToast, confirm }: Liv
     try {
       await deleteLiveGameRemote(gameId);
       await clearLiveGameLocalState(gameId);
-      pushToast('live game deleted', 'success');
+      pushToast('Table deleted');
       navigate('/');
     } catch (err) {
-      pushToast(errorMessage(err, 'Could not delete live game.'), 'error');
+      pushToast(`The table was not deleted. ${errorMessage(err)}`, 'error');
       setDeleting(false);
     }
-  }, [confirm, gameId, pushToast]);
-
-  if (live.state.status === 'loading' && !snapshot) {
-    return <CenteredStatusCard label="loading live game" />;
-  }
-  if (live.state.status === 'error' || !snapshot) {
-    return (
-      <CenteredStatusCard
-        failed
-        label="not found"
-        body={live.state.error ?? `No live game with id "${gameId}".`}
-      />
-    );
-  }
-
-  if (snapshot.game.status === 'finalized' && snapshot.game.finalizedGameId) {
-    return (
-      <main className="mx-auto max-w-2xl px-4 sm:px-6 py-8">
-        <div className="card">
-          <div className="card-header">
-            <span className="ticker-label-strong">live game finalized</span>
-            <button
-              type="button"
-              className="btn btn-fill btn-sm"
-              onClick={() => navigate(gamePath(snapshot.game.finalizedGameId!))}
-            >
-              open /g
-            </button>
-          </div>
-          <p className="px-5 py-6 text-[14px] text-fg-dim leading-relaxed">
-            This live table has been finalized into{' '}
-            <span className="font-mono text-fg">/g/{snapshot.game.finalizedGameId}</span>.
-          </p>
-        </div>
-      </main>
-    );
-  }
-
-  const panels = {
-    players: (
-      <LivePlayersPanel
-        snapshot={snapshot}
-        roundToDollars={roundToDollars}
-        confirm={confirm}
-        onError={(message) => pushToast(message, 'error')}
-        onAddPlayer={live.addPlayer}
-        onUpdatePlayer={live.updatePlayer}
-        onAddEntry={live.addEntry}
-        onVoidEntry={live.voidEntry}
-      />
-    ),
-    priorPayments: <LivePriorPaymentsPanel snapshot={snapshot} onAddEntry={live.addEntry} />,
-    isolationRules: (
-      <LiveIsolationRulesPanel
-        snapshot={snapshot}
-        ids={ids}
-        isolations={isolations}
-        onChange={setIsolations}
-      />
-    ),
-    bank: <ChipBankPanel snapshot={snapshot} onAddCheckpoint={live.addChipCheckpoint} />,
-    activity: (
-      <LiveActivityPanel
-        snapshot={snapshot}
-        outboxItems={live.outboxItems}
-        onVoidEntry={live.voidEntry}
-      />
-    ),
-    sync: (
-      <SyncStatusPanel
-        syncState={live.syncState}
-        pendingCount={live.pendingCount}
-        failedItems={live.failedOutboxItems}
-        onRetryItem={live.retryOutboxItem}
-        onDiscardItem={live.discardOutboxItem}
-        liveUrl={liveUrl}
-        onToast={pushToast}
-      />
-    ),
-    finalize: (
-      <LiveFinalizePanel
-        snapshot={snapshot}
-        roundToDollars={roundToDollars}
-        onRoundingChange={setRoundToDollars}
-        pendingCount={live.pendingCount}
-        finalizing={finalizing}
-        isolations={isolations}
-        confirm={confirm}
-        onFinalize={handleFinalize}
-        onLedgerBalancingChange={live.setLedgerBalancing}
-      />
-    ),
-    recovery: (
-      <HostRecoveryPanel liveUrl={liveUrl} deleting={deleting} onDelete={() => void handleDelete()} />
-    ),
   };
 
-  const priorPaymentCount = snapshot.entries.filter(
-    (entry) => entry.entryType === 'prior_payment' && entry.voidedAt === null
-  ).length;
-  const logCount =
-    snapshot.entries.length + snapshot.chipCheckpoints.length + snapshot.audit.length;
+  const playerName = (id: string) => players.find((p) => p.playerId === id)?.name ?? id;
+  const openEntry = (mode: LiveEntryMode, playerId: string) =>
+    setEntry({
+      mode,
+      playerId,
+      finalBuyInId: mode === 'cash_out' ? latestBuyInId(entries, playerId) : undefined,
+    });
+  const paid = entries.filter((row) => row.entryType === 'prior_payment' && row.voidedAt === null);
+  const { latestTableDeltaCents, latestBankDeltaCents } = snapshot.bankSummary;
 
   return (
-    <>
-      <MobileTabs
-        mode="live"
-        active={activeTab}
-        onChange={setActiveTab}
-        playerCount={snapshot.playerSummaries.length}
-        paymentsCount={priorPaymentCount}
-        logCount={logCount}
-        bankAlert={bankIssues > 0}
+    <Page
+      aside={
+        <LiveHero
+          snapshot={snapshot}
+          liveUrl={liveUrl}
+          syncProblem={describeSync(live)}
+          pushToast={pushToast}
+        />
+      }
+    >
+      <FailedChangesPanel
+        items={live.failedOutboxItems}
+        describe={(item) => describeChange(item, playerName)}
+        onRetry={live.retryOutboxItem}
+        onDiscard={live.discardOutboxItem}
       />
-
-      <main className="mx-auto max-w-6xl px-3 sm:px-6 py-3 sm:py-8 pb-16 sm:pb-24">
-        <div className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,0.85fr)] lg:gap-6">
-          <div className="space-y-5 stagger">
-            {panels.players}
-            {panels.priorPayments}
-            {panels.isolationRules}
-            {panels.activity}
-          </div>
-
-          <div className="lg:sticky lg:top-[96px] lg:self-start space-y-5 stagger">
-            {panels.finalize}
-            {panels.sync}
-            {panels.bank}
-            {panels.recovery}
-          </div>
-        </div>
-
-        <div className="lg:hidden space-y-3 sm:space-y-5 stagger">
-          {activeTab === 'table' && (
+      <TabbedPanels<Tab>
+        label="Parts of this table"
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { key: 'table', label: 'Table', count: snapshot.playerSummaries.length },
+          {
+            key: 'bank',
+            label: 'Bank',
+            alert:
+              latestTableDeltaCents || latestBankDeltaCents ? 'The chips do not match' : undefined,
+          },
+          { key: 'paid', label: 'Paid', count: paid.length },
+          { key: 'log', label: 'Log' },
+        ]}
+        panels={{
+          table: (
             <>
-              {panels.players}
-              {panels.finalize}
+              <LivePlayersPanel
+                snapshot={snapshot}
+                roundToDollars={roundToDollars}
+                entry={entry}
+                onOpenEntry={openEntry}
+                onCloseEntry={() => setEntry(null)}
+                confirm={confirm}
+                onError={(message) => pushToast(message, 'error')}
+                onAddPlayer={live.addPlayer}
+                onUpdatePlayer={live.updatePlayer}
+                onAddEntry={live.addEntry}
+                onVoidEntry={live.voidEntry}
+              />
+              <LiveFinishPanel
+                snapshot={snapshot}
+                roundToDollars={roundToDollars}
+                onRoundingChange={setRoundToDollars}
+                pendingCount={live.pendingCount}
+                finishing={finishing}
+                entryOpen={entry !== null}
+                isolations={isolations}
+                confirm={confirm}
+                onLedgerBalancingChange={live.setLedgerBalancing}
+                onCashOut={(playerId) => {
+                  openEntry('cash_out', playerId);
+                  setTarget(`player-${playerId}`);
+                }}
+                onFixRule={() => {
+                  setTab('paid');
+                  setTarget('live-rules');
+                }}
+                onFinish={handleFinish}
+              />
             </>
-          )}
-          {activeTab === 'bank' && panels.bank}
-          {activeTab === 'payments' && (
+          ),
+          bank: <ChipBankPanel snapshot={snapshot} onAddCheckpoint={live.addChipCheckpoint} />,
+          paid: (
             <>
-              {panels.priorPayments}
-              {panels.isolationRules}
+              <AlreadyPaidPanel
+                formStaysOpen
+                players={activeLivePlayers(snapshot).map(({ playerId, name }) => ({
+                  playerId,
+                  nickname: name,
+                }))}
+                currentId={(id) => ids.get(id) ?? id}
+                payments={paid.map((row) => ({
+                  id: row.id,
+                  fromName: playerName(row.playerId),
+                  toName: playerName(row.toPlayerId ?? ''),
+                  amountCents: row.amountCents,
+                  onUndo: row.id.startsWith('pending_')
+                    ? undefined
+                    : () => void live.voidEntry(row.id, 'voided from activity'),
+                }))}
+                onAdd={({ fromId, toId, amountCents }) =>
+                  live.addEntry({
+                    playerId: fromId,
+                    entryType: 'prior_payment',
+                    amountCents,
+                    toPlayerId: toId,
+                  })
+                }
+              />
+              <LiveRulesPanel
+                snapshot={snapshot}
+                ids={ids}
+                isolations={isolations}
+                onChange={setIsolations}
+              />
             </>
-          )}
-          {activeTab === 'log' && (
+          ),
+          log: (
             <>
-              {panels.sync}
-              {panels.activity}
-              {panels.recovery}
+              <LiveActivityPanel
+                snapshot={snapshot}
+                playerName={playerName}
+                outboxItems={live.outboxItems}
+                onVoidEntry={live.voidEntry}
+              />
+              <LiveTablePanel
+                liveUrl={liveUrl}
+                deleting={deleting}
+                onDelete={() => void handleDelete()}
+              />
             </>
-          )}
-        </div>
-      </main>
-    </>
+          ),
+        }}
+      />
+    </Page>
   );
+}
+
+function LiveHero({
+  snapshot,
+  liveUrl,
+  syncProblem,
+  pushToast,
+}: {
+  snapshot: LiveGameSnapshot;
+  liveUrl: string;
+  syncProblem: string | null;
+  pushToast: PushToast;
+}) {
+  const { players, playerSummaries, bankSummary } = snapshot;
+  const host = players.find((player) => player.playerId === snapshot.game.hostPlayerId);
+  const boughtIn = playerSummaries.reduce((sum, summary) => sum + summary.buyInCents, 0);
+  const allOut =
+    boughtIn > 0 &&
+    playerSummaries.every((summary) => summary.buyInCents === 0 || summary.hasFinalCashout);
+  const empty = players.length === 0;
+  const inPlay = describeInPlay(bankSummary.chipsInPlayCents);
+  // That takes a whole sentence, which stands under the figure.
+  const overdrawn = bankSummary.chipsInPlayCents < 0;
+  const share = { url: liveUrl, title: 'Live poker table', pushToast };
+
+  return (
+    <Hero
+      label="Live table"
+      corner={
+        syncProblem && (
+          <span role="status" className="badge" data-tone="orange">
+            {syncProblem}
+          </span>
+        )
+      }
+      title={
+        empty ? (
+          'New table'
+        ) : allOut ? (
+          'Everyone is out'
+        ) : (
+          <>
+            <Amount cents={inPlay.amountCents} className="!font-bold" />{' '}
+            <small className={cn(overdrawn && 'mt-1.5 block')}>{inPlay.short}</small>
+          </>
+        )
+      }
+      long={allOut || overdrawn || inPlay.amountCents >= 100_000_00}
+      sub={
+        empty
+          ? 'Add players as they sit down.'
+          : [
+              count(players.length, 'player'),
+              allOut ? `${formatDollars(boughtIn)} bought in` : host && `${host.name} hosts`,
+            ]
+              .filter(Boolean)
+              .join(', ')
+      }
+      actions={!empty && <ShareButtons small {...share} />}
+    >
+      {empty && <ShareButtons primary {...share} />}
+    </Hero>
+  );
+}
+
+/** Says only what is wrong; a change on its first way to the server is not. */
+function describeSync({
+  state,
+  syncState,
+  pendingCount,
+  outboxItems,
+}: ReturnType<typeof useLiveGame>): string | null {
+  const waiting = pendingCount > 0 ? `${count(pendingCount, 'change')} waiting` : null;
+  if (syncState === 'offline') return waiting ? `Offline, ${waiting}` : 'Offline';
+  if (outboxItems.some((item) => isPending(item) && (item.status === 'error' || item.attempts > 1))) {
+    return `Not saved yet, ${waiting}`;
+  }
+  return state.error ? 'Not updating. Trying again…' : null;
 }

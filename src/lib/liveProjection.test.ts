@@ -363,7 +363,7 @@ describe('liveProjection', () => {
 
     const result = validateLiveFinalization(snap);
     expect(result.ok).toBe(false);
-    expect(result.errors.some((error) => /activity/i.test(error))).toBe(true);
+    expect(result.errors.some((error) => /buy-in/.test(error))).toBe(true);
   });
 
   it('does not let dollar rounding hide a discrepancy with no eligible cash-outs', () => {
@@ -499,7 +499,7 @@ describe('mid-game finalize preview', () => {
     expect(sam?.netCents).toBe(3_500);
     expect(result.proportionalAdjustments).toEqual([]);
     expect(result.ok).toBe(false);
-    expect(result.errors.some((error) => /final cashout/i.test(error))).toBe(true);
+    expect(result.errors.some((error) => /cash out/.test(error))).toBe(true);
   });
 
   it('applies proportional balancing once every buy-in has a final cashout', () => {

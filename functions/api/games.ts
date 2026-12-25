@@ -149,7 +149,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   const { ledger, provenance } = fetched;
 
   if (ledger.rows.length === 0) {
-    return errorResponse(422, 'Ledger has no players.');
+    return errorResponse(422, 'This game has no players.');
   }
 
   const note = typeof body.note === 'string' ? body.note : null;
@@ -226,14 +226,14 @@ async function fetchLedger(
     if (csvResult.status === 404) {
       return {
         ok: false,
-        response: errorResponse(404, `No ledger found for "${pokernowGameId}".`),
+        response: errorResponse(404, 'PokerNow does not have this game.'),
       };
     }
     return {
       ok: false,
       response: errorResponse(
         csvResult.status,
-        `Couldn't reach PokerNow (HTTP ${csvResult.status}). ${csvResult.errorBody?.slice(0, 240) ?? ''}`
+        `Couldn’t reach PokerNow (HTTP ${csvResult.status}). ${csvResult.errorBody?.slice(0, 240) ?? ''}`
       ),
     };
   }

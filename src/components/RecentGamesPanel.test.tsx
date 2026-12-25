@@ -79,9 +79,9 @@ describe('RecentGamesPanel', () => {
     });
 
     const openButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Jun 11 · 6 players · $1,200 buy-in"]'
+      '.row-press'
     );
-    expect(openButton).not.toBeNull();
+    expect(openButton?.textContent).toBe('Jun 116 players, $1,200');
 
     await act(async () => {
       openButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));

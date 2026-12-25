@@ -1,17 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PaymentCompletion } from './SettlementPanel';
-import { PaymentDetailsModal, type PaymentDetailsResult } from './PaymentDetailsModal';
-import { MobileTabs, type PersistentTabKey } from './MobileTabs';
-import { CenteredStatusCard } from './CenteredStatusCard';
-import { PersistentDesktopPanels, PersistentMobilePanels } from './PersistentGamePanels';
-import type { TickerItem } from './Masthead';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
-import { usePersistentGame } from '@/hooks/usePersistentGame';
 import { useGameIdentity } from '@/hooks/useGameIdentity';
-import { gamePath } from '@/lib/routing';
-import { copyText } from '@/lib/clipboard';
-import { formatDollars } from '@/lib/money';
-import { canonicalOf } from '@/lib/aliases';
+import { usePersistentGame } from '@/hooks/usePersistentGame';
+import type { PushToast } from '@/hooks/useToast';
+import { canonicalOf, countPeople } from '@/lib/aliases';
+import { count, formatDollars } from '@/lib/money';
 import { projectPersistedSnapshot } from '@/lib/persistedProjection';
 import {
   buildPersistedRecentGameEntry,
@@ -19,34 +12,45 @@ import {
   markRecentGameMissing,
   upsertRecentGame,
 } from '@/lib/recentGames';
-import type { PersistedPaymentMethod } from '@/lib/types';
+import { gamePath, navigate } from '@/lib/routing';
+import type { PersistedGameSnapshot } from '@/lib/types';
+import { AdjustmentsPanel } from './AdjustmentsPanel';
+import { HistoryPanel } from './HistoryPanel';
+import { LedgerAdjustmentNotice } from './LedgerAdjustmentNotice';
+import { LoadProblem } from './LoadProblem';
+import { Page, TabbedPanels } from './Page';
+import { PaymentDetailsSheet, type PaymentDetailsResult } from './PaymentDetailsSheet';
+import { PaymentsPanel } from './PaymentsPanel';
+import { ResultsPanel } from './ResultsPanel';
+import { SharedHero } from './SharedHero';
+import { SkeletonPage } from './SkeletonPage';
+import { VenmoNote } from './VenmoNote';
 
 interface PersistentGameViewProps {
   gameId: string;
-  onTickerChange: (ticker: TickerItem[] | undefined) => void;
-  pushToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  /** The game this browser has just made, so the page does not have to wait for it. */
+  initialGame: PersistedGameSnapshot | null;
+  pushToast: PushToast;
   confirm: ConfirmFn;
 }
 
+type Tab = 'payments' | 'results' | 'history';
+
 export function PersistentGameView({
   gameId,
-  onTickerChange,
+  initialGame,
   pushToast,
   confirm,
 }: PersistentGameViewProps) {
   const { identity, setIdentity } = useGameIdentity(gameId);
-  const actorLabel = identity?.nickname ?? null;
-
-  const { state, togglePayment, savePaymentMethods, saveNote, finalizeLegacy } = usePersistentGame(
-    gameId,
-    actorLabel,
-    {
+  const { state, refresh, togglePayment, savePaymentMethods, saveNote, finalizeLegacy } =
+    usePersistentGame(gameId, identity?.nickname ?? null, {
+      initialGame,
       onError: (message) => pushToast(message, 'error'),
-    }
-  );
+    });
 
-  const [activeTab, setActiveTab] = useState<PersistentTabKey>('payments');
-  const [paymentDetailsOpen, setPaymentDetailsOpen] = useState(false);
+  const [tab, setTab] = useState<Tab>('payments');
+  const [details, setDetails] = useState({ open: false, opened: 0 });
   const recentVisitAtRef = useRef<number | null>(null);
   const recentSignatureRef = useRef<string | null>(null);
 
@@ -61,17 +65,10 @@ export function PersistentGameView({
   );
 
   const game = state.game;
-  const paymentMethodsByPlayerId = useMemo(() => {
-    const map = new Map<string, PersistedPaymentMethod>();
-    if (!game) return map;
-    for (const m of game.paymentMethods ?? []) {
-      map.set(m.playerId, m);
-    }
-    return map;
-  }, [game]);
-  const currentPaymentPlayerId = identity && projection
-    ? canonicalOf(identity.playerId, projection.plan.canonical)
-    : null;
+  const paymentMethodsByPlayerId = useMemo(
+    () => new Map((game?.paymentMethods ?? []).map((method) => [method.playerId, method])),
+    [game]
+  );
 
   useEffect(() => {
     if (state.errorStatus === 404) {
@@ -93,211 +90,177 @@ export function PersistentGameView({
   }, [state.game]);
 
   useEffect(() => {
-    if (!projection || !state.game) {
-      onTickerChange(undefined);
-      return;
-    }
-    const { isFullyBalanced, allSettled, settledCount } = projection.plan;
-    const totalMoved = state.game.payments.reduce((acc, p) => acc + p.amountCents, 0);
-    const ticker: TickerItem[] = [
-      { label: 'players', value: String(state.game.players.length) },
-      isFullyBalanced
-        ? { label: 'settled', value: `${settledCount}/${state.game.payments.length}`, tone: 'gain' }
-        : { label: 'plan', value: 'pending' },
-      { label: isFullyBalanced ? 'total' : 'listed', value: formatDollars(totalMoved) },
-    ];
-    onTickerChange(ticker);
-    if (typeof document !== 'undefined') {
-      document.title = !isFullyBalanced
-        ? `Settlement pending · ${state.game.players.length} players`
-        : allSettled
-          ? `Settled · ${state.game.players.length} players · ${formatDollars(totalMoved, {
-              fixedDecimals: false,
-            })} moved`
-          : `Settlement · ${state.game.players.length} players · ${state.game.payments.length} payments`;
-    }
-  }, [onTickerChange, projection, state.game]);
-
-  const shareUrl = game && typeof window !== 'undefined'
-    ? `${window.location.origin}${gamePath(game.game.id)}?rev=${game.game.updatedAt}`
-    : null;
-  const handleCopyLink = useCallback(async () => {
-    if (!shareUrl) return;
-    const ok = await copyText(shareUrl);
-    pushToast(
-      ok ? 'link copied' : 'could not copy link',
-      ok ? 'success' : 'error'
-    );
-  }, [shareUrl, pushToast]);
-
-  const handleShare = useCallback(async () => {
-    if (!shareUrl) return;
-    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      try {
-        await navigator.share({
-          title: 'settle.andrew.ee — settlement',
-          url: shareUrl,
-        });
-        return;
-      } catch (err) {
-        // AbortError = user dismissed the sheet; not an error worth toasting.
-        if ((err as Error).name === 'AbortError') return;
-      }
-    }
-    const ok = await copyText(shareUrl);
-    pushToast(ok ? 'link copied' : 'could not share or copy link', ok ? 'success' : 'error');
-  }, [shareUrl, pushToast]);
-
-  const openPaymentDetails = useCallback(() => setPaymentDetailsOpen(true), []);
+    if (!projection || !state.game) return;
+    const { isFullyBalanced, allSettled, canonical } = projection.plan;
+    const { players, payments } = state.game;
+    const totalMoved = payments.reduce((acc, p) => acc + p.amountCents, 0);
+    const everybody = count(countPeople(players.map((p) => p.playerId), canonical), 'player');
+    document.title = !isFullyBalanced
+      ? `Settlement pending · ${everybody}`
+      : allSettled
+        ? `Settled · ${everybody} · ${formatDollars(totalMoved)} moved`
+        : `Settlement · ${everybody} · ${count(payments.length, 'payment')}`;
+  }, [projection, state.game]);
 
   const handleSavePaymentDetails = useCallback(
-    async (result: PaymentDetailsResult) => {
-      setPaymentDetailsOpen(false);
-      setIdentity(result.player);
-      const existing = paymentMethodsByPlayerId.get(result.player.playerId);
-      const changed =
-        (existing?.venmoUsername ?? null) !== result.venmoUsername ||
-        (existing?.zelleHandle ?? null) !== result.zelleHandle;
-      if (changed) {
-        const saved = await savePaymentMethods({
-          playerId: result.player.playerId,
-          venmoUsername: result.venmoUsername,
-          zelleHandle: result.zelleHandle,
-          actorLabel: result.player.nickname,
-        });
-        if (saved) {
-          pushToast(`payment handles saved for ${result.player.nickname}`, 'success');
-        }
-      } else {
-        pushToast(`you are ${result.player.nickname}`, 'info');
+    async ({ player, venmoUsername, zelleHandle }: PaymentDetailsResult) => {
+      setDetails((current) => ({ ...current, open: false }));
+      setIdentity(player);
+      const existing = paymentMethodsByPlayerId.get(player.playerId);
+      if (
+        (existing?.venmoUsername ?? null) === venmoUsername &&
+        (existing?.zelleHandle ?? null) === zelleHandle
+      ) {
+        return;
       }
+      const saved = await savePaymentMethods({
+        playerId: player.playerId,
+        venmoUsername,
+        zelleHandle,
+        actorLabel: player.nickname,
+      });
+      if (saved) pushToast('Saved');
     },
     [paymentMethodsByPlayerId, pushToast, savePaymentMethods, setIdentity]
   );
 
   const handleFinalizeLegacy = useCallback(async () => {
     const confirmed = await confirm({
-      title: 'Finalize this game?',
-      confirmLabel: 'finalize',
-      body: (
-        <p>
-          After finalizing, no one can add more aliases, prior payments, or private rules. Marking
-          payments complete still works.
-        </p>
-      ),
+      title: 'Lock the payments?',
+      confirmLabel: 'Lock',
+      body: <p>The payments can’t change after that. Ticking them off still works.</p>,
     });
     if (!confirmed) return;
-    const finalized = await finalizeLegacy();
-    if (finalized) pushToast('game finalized ✓', 'success');
+    if (await finalizeLegacy()) pushToast('Payments locked');
   }, [confirm, finalizeLegacy, pushToast]);
 
-  if (state.status === 'loading' && !projection) {
-    return <CenteredStatusCard label="loading game" />;
-  }
-  if (state.status === 'error' || !projection || !state.game) {
+  if (state.status === 'loading') return <SkeletonPage label="Loading the game" late />;
+  if (!projection || !game) {
     return (
-      <CenteredStatusCard
-        failed
-        label="not found"
-        body={state.error ?? `No persistent game with id "${gameId}".`}
+      <LoadProblem
+        missing={state.errorStatus === 404}
+        what="game"
+        message={state.error}
+        onRetry={refresh}
+        onStart={() => navigate('/')}
       />
     );
   }
 
-  const isFinalized = state.game.game.finalizedAt !== null;
-
-  const plan = projection.plan;
-  const paymentIds: string[] = state.game.payments.map((p) => p.id);
-  const completionByPaymentId = new Map<string, PaymentCompletion>(
-    state.game.payments.map((p) => [
-      p.id,
-      { completedAt: p.completedAt, completedBy: p.completedBy },
-    ])
-  );
-  const modsTotal =
-    state.game.aliases.length + state.game.adjustments.length + state.game.isolations.length;
+  const { plan } = projection;
+  const playerName = (id: string) =>
+    game.players.find((player) => player.playerId === id)?.nickname ?? id;
 
   return (
-    <>
-      <MobileTabs
-        mode="persistent"
-        active={activeTab}
-        onChange={setActiveTab}
-        txnCount={plan.txns.length}
-        playerCount={projection.originalRows.length}
-        modsCount={modsTotal}
-        historyCount={state.game.audit.length}
-      />
-
-      <main className="mx-auto max-w-6xl px-4 sm:px-6 py-6 sm:py-8 pb-24">
-        {!isFinalized && (
-          <div className="mb-5 card border-warn/60">
-            <div className="card-header bg-warn/[0.08]">
-              <span className="ticker-label-strong text-warn">⚠ legacy game · not finalized</span>
-              <button
-                type="button"
-                onClick={() => void handleFinalizeLegacy()}
-                disabled={!plan.isFullyBalanced}
-                className="btn btn-fill btn-sm"
-              >
-                finalize ›
-              </button>
-            </div>
-            <p className="px-4 py-3 text-[12.5px] text-fg-dim leading-relaxed">
-              {plan.isFullyBalanced
-                ? 'This game was created before finalize-on-create existed. Click finalize to lock the plan in. Marking payments works either way.'
-                : 'You can’t finalize an incomplete plan. Check the rules and balances with the group.'}
-            </p>
+    <Page
+      aside={
+        <SharedHero
+          snapshot={game}
+          plan={plan}
+          reader={
+            identity && {
+              nickname: identity.nickname,
+              playerId: canonicalOf(identity.playerId, plan.canonical),
+            }
+          }
+          shareUrl={`${window.location.origin}${gamePath(game.game.id)}?rev=${game.game.updatedAt}`}
+          stale={state.error !== null}
+          onPickReader={setIdentity}
+          onOpenPaymentDetails={() =>
+            setDetails(({ opened }) => ({ open: true, opened: opened + 1 }))
+          }
+          pushToast={pushToast}
+        />
+      }
+    >
+      {game.game.finalizedAt === null && (
+        <section aria-labelledby="unlocked-heading" className="card">
+          <div className="card-head">
+            <h2 id="unlocked-heading">Not locked yet</h2>
+            <button
+              type="button"
+              onClick={() => void handleFinalizeLegacy()}
+              disabled={!plan.isFullyBalanced}
+              className="btn btn-sm"
+            >
+              Lock the payments
+            </button>
           </div>
-        )}
-
-        <PersistentDesktopPanels
-          gameId={gameId}
-          snapshot={state.game}
-          projection={projection}
-          paymentIds={paymentIds}
-          completionByPaymentId={completionByPaymentId}
-          onTogglePayment={togglePayment}
-          onCopyLink={handleCopyLink}
-          onShare={handleShare}
+          <p className="mt-1 text-muted">
+            {plan.isFullyBalanced
+              ? 'This game is from before links were locked when made. Ticking payments off works either way.'
+              : 'The plan is not complete, so it cannot be locked. Check the results with the group.'}
+          </p>
+        </section>
+      )}
+      <TabbedPanels<Tab>
+        label="Parts of this game"
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { key: 'payments', label: 'Payments', count: plan.txns.length },
+          { key: 'results', label: 'Results' },
+          { key: 'history', label: 'History' },
+        ]}
+        panels={{
+          payments: (
+            <PaymentsPanel
+              plan={plan}
+              balances={projection.originalBalances}
+              shared={{
+                ids: game.payments.map((payment) => payment.id),
+                completionById: new Map(game.payments.map((payment) => [payment.id, payment])),
+                onToggle: togglePayment,
+                methodsByPlayerId: paymentMethodsByPlayerId,
+                gameNote: game.game.note,
+                currentPlayerId:
+                  identity && !plan.allSettled
+                    ? canonicalOf(identity.playerId, plan.canonical)
+                    : null,
+                pushToast,
+              }}
+              below={
+                plan.txns.length > 0 && <VenmoNote note={game.game.note} onSave={saveNote} />
+              }
+            />
+          ),
+          results: (
+            <>
+              <ResultsPanel
+                rows={projection.originalRows}
+                balances={projection.balances}
+                merged={game.players
+                  .filter((player) => plan.canonical.has(player.playerId))
+                  .map(({ playerId, nickname }) => ({
+                    playerId,
+                    nickname,
+                    into: playerName(canonicalOf(playerId, plan.canonical)),
+                  }))}
+              />
+              {projection.proportionalAdjustments.length > 0 && (
+                <LedgerAdjustmentNotice
+                  adjustments={projection.proportionalAdjustments}
+                  rows={projection.countedRows}
+                  balancing={projection.balancing}
+                />
+              )}
+              <AdjustmentsPanel snapshot={game} />
+            </>
+          ),
+          history: <HistoryPanel snapshot={game} />,
+        }}
+      />
+      {identity && (
+        <PaymentDetailsSheet
+          key={details.opened}
+          open={details.open}
+          players={game.players}
           paymentMethodsByPlayerId={paymentMethodsByPlayerId}
-          currentPaymentPlayerId={currentPaymentPlayerId}
-          identityNickname={identity?.nickname ?? null}
-          onEditPaymentDetails={openPaymentDetails}
-          pushToast={pushToast}
-          isFinalized={isFinalized}
-          onSaveNote={saveNote}
-        />
-
-        <PersistentMobilePanels
-          activeTab={activeTab}
-          gameId={gameId}
-          snapshot={state.game}
-          projection={projection}
-          paymentIds={paymentIds}
-          completionByPaymentId={completionByPaymentId}
-          onTogglePayment={togglePayment}
-          onCopyLink={handleCopyLink}
-          onShare={handleShare}
-          paymentMethodsByPlayerId={paymentMethodsByPlayerId}
-          currentPaymentPlayerId={currentPaymentPlayerId}
-          identityNickname={identity?.nickname ?? null}
-          onEditPaymentDetails={openPaymentDetails}
-          pushToast={pushToast}
-          isFinalized={isFinalized}
-          onSaveNote={saveNote}
-        />
-      </main>
-
-      {paymentDetailsOpen && (
-        <PaymentDetailsModal
-          players={state.game.players}
-          paymentMethodsByPlayerId={paymentMethodsByPlayerId}
-          initialPlayerId={identity?.playerId ?? null}
-          onCancel={() => setPaymentDetailsOpen(false)}
-          onSave={handleSavePaymentDetails}
+          initialPlayerId={identity.playerId}
+          onClose={() => setDetails((current) => ({ ...current, open: false }))}
+          onSave={(result) => void handleSavePaymentDetails(result)}
         />
       )}
-    </>
+    </Page>
   );
 }

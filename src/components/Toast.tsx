@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
-import { cn } from '@/lib/cn';
+import { useEffect, useRef, useState } from 'react';
+import { usePresence } from '@/hooks/usePresence';
+import { Bang, Cross, Tick } from './Icons';
 
-/** Matches the `.toast-out` keyframe duration in globals.css. */
-const EXIT_MS = 180;
+/** How long a message stays; a problem gets the time to be read. */
+const STAY_MS = { success: 2000, error: 6000 };
 
-export type ToastVariant = 'success' | 'error' | 'info';
+export type ToastVariant = keyof typeof STAY_MS;
 
 export interface ToastMessage {
   id: number;
@@ -17,51 +18,38 @@ interface ToastProps {
   onDismiss: (id: number) => void;
 }
 
-export function Toast({ toast, onDismiss }: ToastProps) {
-  const [leaving, setLeaving] = useState(false);
+function Toast({ toast, onDismiss }: ToastProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(true);
+  const mounted = usePresence(open, ref);
+  const failed = toast.variant === 'error';
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setLeaving(true), 3000);
+    const timer = window.setTimeout(() => setOpen(false), STAY_MS[toast.variant]);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [toast.variant]);
 
   useEffect(() => {
-    if (!leaving) return;
-    const timer = window.setTimeout(() => onDismiss(toast.id), EXIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [leaving, toast.id, onDismiss]);
+    if (!mounted) onDismiss(toast.id);
+  }, [mounted, onDismiss, toast.id]);
 
-  const prefix =
-    toast.variant === 'success'
-      ? '✓'
-      : toast.variant === 'error'
-        ? '⚠'
-        : '·';
-
+  if (!mounted) return null;
   return (
-    <div
-      role={toast.variant === 'error' ? 'alert' : 'status'}
-      className={cn(
-        leaving ? 'toast-out' : 'toast-in',
-        'pointer-events-auto flex items-center gap-3 min-w-[260px] max-w-[420px]',
-        'px-4 py-3 font-sans rounded-[10px] border bg-surface-2 shadow-[var(--shadow-float)]',
-        toast.variant === 'success' && 'border-gain/40 text-gain',
-        toast.variant === 'error' && 'border-loss/40 text-loss',
-        toast.variant === 'info' && 'border-line-strong text-fg'
-      )}
-    >
-      <span className="text-[14px] font-bold w-4 flex-shrink-0">{prefix}</span>
-      <span className="min-w-0 break-words text-[12.5px] font-semibold flex-1 leading-tight">
-        {toast.message}
+    <div ref={ref} role={failed ? 'alert' : 'status'} className="toast" data-open={open}>
+      <span className="dot-icon" data-tone={failed ? 'red' : undefined}>
+        {failed ? <Bang /> : <Tick />}
       </span>
-      <button
-        type="button"
-        onClick={() => setLeaving(true)}
-        className="text-[14px] flex-shrink-0 opacity-60 transition-opacity hover:opacity-100"
-        aria-label="Dismiss"
-      >
-        ✕
-      </button>
+      <span className="break-anywhere min-w-0">{toast.message}</span>
+      {failed && (
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="btn btn-ghost btn-sm btn-icon pointer-events-auto -mr-3"
+          aria-label="Dismiss"
+        >
+          <Cross />
+        </button>
+      )}
     </div>
   );
 }
@@ -73,12 +61,9 @@ interface ToastViewportProps {
 
 export function ToastViewport({ toasts, onDismiss }: ToastViewportProps) {
   return (
-    <div
-      aria-live="polite"
-      className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 max-w-[calc(100%-2rem)] z-50 flex flex-col gap-2 pointer-events-none safe-bottom"
-    >
-      {toasts.map((t) => (
-        <Toast key={t.id} toast={t} onDismiss={onDismiss} />
+    <div className="toasts">
+      {toasts.map((toast) => (
+        <Toast key={toast.id} toast={toast} onDismiss={onDismiss} />
       ))}
     </div>
   );

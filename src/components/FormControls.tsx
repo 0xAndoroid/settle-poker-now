@@ -1,69 +1,142 @@
-import type { ReactNode } from 'react';
-import { cn } from '@/lib/cn';
+import type { InputHTMLAttributes, ReactNode, Ref } from 'react';
+import { ChevronDown } from './Icons';
+
+/** What is wrong in a form, and in which field; without a field it is the whole form. */
+export interface FieldProblem<F extends string> {
+  field?: F;
+  message: string;
+}
+
+/** The label over a control and, once something is wrong with it, the message under it. */
+function Field({
+  id,
+  label,
+  error,
+  children,
+}: {
+  id: string;
+  label: string;
+  error?: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <label htmlFor={id} className="label">
+        {label}
+      </label>
+      {children}
+      {error && <FormError id={`${id}-error`}>{error}</FormError>}
+    </div>
+  );
+}
+
+function validity(id: string, error?: string | null) {
+  return error
+    ? ({ 'aria-invalid': true, 'aria-describedby': `${id}-error` } as const)
+    : ({ 'aria-invalid': false } as const);
+}
 
 export interface SelectOption {
   value: string;
   label: string;
-  disabled?: boolean;
-  disabledSuffix?: string;
 }
 
-interface PlayerSelectFieldProps {
+interface SelectFieldProps {
   id: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: ReadonlyArray<SelectOption>;
-  placeholder: string;
+  /** What the field says while nothing is chosen. */
+  empty: string;
+  /** `empty` is an answer of its own, such as “Nobody”, and not a hint. */
+  emptyIsAnswer?: boolean;
+  error?: string | null;
   disabled?: boolean;
-  selectClassName?: string;
+  autoFocus?: boolean;
 }
 
-export function PlayerSelectField({
+export function SelectField({
   id,
   label,
   value,
   onChange,
   options,
-  placeholder,
+  empty,
+  emptyIsAnswer = false,
+  error,
   disabled = false,
-  selectClassName = 'field font-sans font-semibold text-[13px] pr-8 disabled:opacity-50',
-}: PlayerSelectFieldProps) {
+  autoFocus,
+}: SelectFieldProps) {
   return (
-    <label htmlFor={id} className="block space-y-1.5">
-      <span className="ticker-label">{label}</span>
-      <select
-        id={id}
-        name={id}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        disabled={disabled}
-        className={cn(selectClassName, 'select-field')}
-      >
-        <option value="">{placeholder}</option>
-        {options.map((option) => (
-          <option key={option.value} value={option.value} disabled={option.disabled}>
-            {option.label}
-            {option.disabled ? (option.disabledSuffix ?? '') : ''}
-          </option>
-        ))}
-      </select>
-    </label>
+    <Field id={id} label={label} error={error}>
+      <span className="select">
+        <select
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          disabled={disabled}
+          className="field"
+          data-hint={value === '' && !emptyIsAnswer}
+          autoFocus={autoFocus}
+          {...validity(id, error)}
+        >
+          <option value="">{empty}</option>
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown />
+      </span>
+    </Field>
   );
 }
 
-export function FormError({ children, className }: { children: ReactNode; className?: string }) {
+interface TextFieldProps
+  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'id' | 'value' | 'onChange'> {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string | null;
+  ref?: Ref<HTMLInputElement>;
+}
+
+export function TextField({
+  id,
+  label,
+  value,
+  onChange,
+  error,
+  className = 'field',
+  ...input
+}: TextFieldProps) {
   return (
-    <p
-      className={cn('text-loss text-[12px] font-semibold flex items-center gap-2', className)}
-      role="alert"
-    >
-      <span className="pill pill-loss">err</span>
+    <Field id={id} label={label} error={error}>
+      <input
+        type="text"
+        autoComplete="off"
+        {...input}
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={className}
+        {...validity(id, error)}
+      />
+    </Field>
+  );
+}
+
+export function AmountField(props: TextFieldProps) {
+  return <TextField inputMode="decimal" placeholder="$0" className="field num" {...props} />;
+}
+
+export function FormError({ id, children }: { id?: string; children: ReactNode }) {
+  return (
+    <p id={id} className="text-[0.8125rem] font-medium leading-[1.125rem] text-red" role="alert">
       {children}
     </p>
   );
-}
-
-export function EmptyPanelMessage({ children }: { children: ReactNode }) {
-  return <div className="px-5 py-8 text-center text-[13px] text-fg-dim">{children}</div>;
 }

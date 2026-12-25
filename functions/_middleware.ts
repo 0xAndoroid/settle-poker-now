@@ -12,6 +12,8 @@
  *    game's settlement. Anything else → fall through to default routing.
  */
 
+import { countPeople } from '../src/lib/aliases';
+import { count } from '../src/lib/money';
 import { projectSettlementPlan } from '../src/lib/persistedProjection';
 import { loadGame, type DbGameSnapshot } from './lib/db';
 import { recordUncaughtErrors } from './lib/error-log';
@@ -88,7 +90,12 @@ function buildMeta(
     };
   }
   const { game, players, payments } = snapshot;
-  const { isFullyBalanced, allSettled, settledCount } = projectSettlementPlan(snapshot);
+  const { isFullyBalanced, allSettled, settledCount, canonical } = projectSettlementPlan(snapshot);
+  const everybody = count(countPeople(players.map((p) => p.playerId), canonical), 'player');
+  const payers = count(
+    countPeople(payments.flatMap((p) => [p.fromPlayerId, p.toPlayerId]), canonical),
+    'player'
+  );
   const total = payments.reduce((acc, p) => acc + p.amountCents, 0);
   const totalUsd = `$${(total / 100).toLocaleString('en-US', {
     minimumFractionDigits: 0,
@@ -96,15 +103,15 @@ function buildMeta(
   })}`;
 
   const title = !isFullyBalanced
-    ? `Settlement pending · ${players.length} players`
+    ? `Settlement pending · ${everybody}`
     : allSettled
-      ? `Settled · ${players.length} players · ${totalUsd} moved`
-      : `Settlement · ${players.length} players · ${payments.length} payments`;
+      ? `Settled · ${everybody} · ${totalUsd} moved`
+      : `Settlement · ${everybody} · ${count(payments.length, 'payment')}`;
 
   const description = !isFullyBalanced
     ? 'Settlement pending. The payment plan is incomplete.'
     : allSettled
-      ? `All settled. ${totalUsd} moved across ${players.length} players. settle.andrew.ee`
+      ? `All settled. ${totalUsd} moved between ${payers}. settle.andrew.ee`
       : `${settledCount}/${payments.length} payments settled · ${totalUsd} moved · settle.andrew.ee`;
 
   const ogUrl = `${url}?rev=${game.updatedAt}`;

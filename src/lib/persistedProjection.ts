@@ -1,8 +1,9 @@
 import { OPTIMAL_PARTITION_LIMIT } from './settle';
-import { buildCanonicalMap, canonicalOf, collapseIsolations } from './aliases';
+import { buildCanonicalMap, canonicalOf, collapseIsolations, collapseRows } from './aliases';
 import type {
   EffectiveBalance,
   IsolationRule,
+  LedgerBalancing,
   LedgerRow,
   PersistedGameSnapshot,
   PersistedPlayer,
@@ -36,6 +37,10 @@ export interface PersistedSnapshotProjection {
   originalBalances: EffectiveBalance[];
   balances: EffectiveBalance[];
   proportionalAdjustments: PersistedLedgerAdjustment[];
+  /** Cash-out minus buy-in, one row per person: the results before anything moved them. */
+  countedRows: LedgerRow[];
+  /** Who took a difference, by the name that person goes under now. */
+  balancing?: LedgerBalancing;
   plan: PersistedSettlementPlan;
 }
 
@@ -82,19 +87,30 @@ export function projectPersistedSnapshot(snap: PersistedGameSnapshot): Persisted
     effectiveNetCents: p.netCents,
   }));
 
-  const proportionalAdjustments = snap.players
-    .map((p) => ({
-      playerId: p.playerId,
-      amountCents: p.netCents - originalNetCents(p),
+  const projected = projectBalances(snap);
+  const { canonical } = projected;
+  const countedRows = collapseRows(
+    originalRows.map((row, i) => ({ ...row, netCents: originalNetCents(snap.players[i]!) })),
+    canonical
+  );
+  const savedRows = collapseRows(originalRows, canonical);
+  const proportionalAdjustments = countedRows
+    .map(({ playerId, netCents }, i) => ({
+      playerId,
+      amountCents: savedRows[i]!.netCents - netCents,
     }))
     .filter((adj) => adj.amountCents !== 0);
-
-  const projected = projectBalances(snap);
+  const { ledgerBalancing } = snap.game;
   return {
     originalRows,
     originalBalances,
     balances: projected.balances,
     proportionalAdjustments,
+    countedRows,
+    balancing:
+      ledgerBalancing?.method === 'player'
+        ? { method: 'player', playerId: canonicalOf(ledgerBalancing.playerId, canonical) }
+        : (ledgerBalancing ?? undefined),
     plan: projectSettlementPlan(snap, projected),
   };
 }

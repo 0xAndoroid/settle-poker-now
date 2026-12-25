@@ -24,6 +24,24 @@ export function liveGamePath(id: string): string {
   return `/live/${id}`;
 }
 
+let changingRoute = false;
+
+/** True while a route change puts the next page in place, so it skips its own entrance. */
+export function isChangingRoute(): boolean {
+  return changingRoute;
+}
+
+let pageShown = false;
+
+/** Once something has been on screen, the next page replaces it instead of arriving. */
+export function markPageShown(): void {
+  pageShown = true;
+}
+
+export function isPageShown(): boolean {
+  return pageShown;
+}
+
 export function navigate(path: string): void {
   if (typeof window === 'undefined') return;
   const apply = () => {
@@ -31,14 +49,14 @@ export function navigate(path: string): void {
     // Synthesize a popstate so the app can re-read the path. flushSync so
     // the new view is committed to the DOM inside the view-transition
     // callback — otherwise the morph captures a stale frame.
+    changingRoute = true;
     flushSync(() => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
+    changingRoute = false;
+    window.scrollTo(0, 0);
   };
-  if (
-    typeof document.startViewTransition === 'function' &&
-    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  ) {
+  if (typeof document.startViewTransition === 'function') {
     document.startViewTransition(apply);
   } else {
     apply();

@@ -51,7 +51,7 @@ export const onRequestPatch: PagesFunction<Env> = async (ctx) => {
   }
 
   const game = await loadGameRow(ctx.env.DB, gameId);
-  if (!game) return errorResponse(404, `No game with id "${gameId}".`);
+  if (!game) return errorResponse(404, 'There is no game at this link.');
 
   const updated = await setGameNote(ctx.env.DB, {
     gameId,

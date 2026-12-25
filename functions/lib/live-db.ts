@@ -21,6 +21,7 @@ import type {
   LiveEntryType,
   LiveGame,
   LiveGameSnapshot,
+  LiveGameStatus,
   LivePaymentMethod,
   LivePlayer,
   LivePlayerStatus,
@@ -77,9 +78,17 @@ function cleanText(raw: string | null | undefined, max = NOTE_MAX): string | nul
   return trimmed.length > 0 ? trimmed.slice(0, max) : null;
 }
 
+/** What someone reads who changes a table that is closed. */
+const CLOSED: Record<LiveGameStatus, string> = {
+  active: 'This table is open.',
+  finalizing: 'Someone is finishing this game right now.',
+  finalized: 'This game is finished.',
+  abandoned: 'This table was deleted.',
+};
+
 function cleanName(raw: string): string {
   const trimmed = raw.trim().slice(0, PLAYER_NAME_MAX);
-  if (!trimmed) throw new LiveValidationError('Player name is required.');
+  if (!trimmed) throw new LiveValidationError('Enter a name.');
   return trimmed;
 }
 
@@ -89,7 +98,7 @@ function assertUniqueLivePlayerName(
   excludePlayerId?: string
 ): void {
   if (hasLivePlayerNameConflict(snapshot, name, excludePlayerId)) {
-    throw new LiveValidationError(`Player "${name}" already exists in this live game.`);
+    throw new LiveValidationError('Someone at the table has that name already.');
   }
 }
 
@@ -236,17 +245,17 @@ export async function deleteLiveGame(db: D1Database, id: string): Promise<void> 
     .prepare('SELECT * FROM live_games WHERE id = ?')
     .bind(id)
     .first<Record<string, unknown>>();
-  if (!row) throw new LiveNotFoundError(`No live game with id "${id}".`);
+  if (!row) throw new LiveNotFoundError('There is no table at this link.');
   const game = rowToLiveGame(row);
   if (game.status !== 'active' && game.status !== 'abandoned') {
-    throw new LockedError(`Live game is ${game.status}.`);
+    throw new LockedError(CLOSED[game.status]);
   }
 
   const [deleted] = await db.batch([
     db.prepare('DELETE FROM live_games WHERE id = ? AND status = ? AND version = ?')
       .bind(id, game.status, game.version),
   ]);
-  if (!deleted.meta.changes) throw new ConflictError('Live game changed. Review before deleting.');
+  if (!deleted.meta.changes) throw new ConflictError('The table has changed. Look at it again before you delete it.');
 }
 
 export async function createLiveGame(
@@ -343,7 +352,7 @@ export async function createLiveGame(
 }
 
 function activeRevision(game: LiveGame): WriteCondition {
-  if (game.status !== 'active') throw new LockedError(`Live game is ${game.status}.`);
+  if (game.status !== 'active') throw new LockedError(CLOSED[game.status]);
   return {
     sql: "EXISTS (SELECT 1 FROM live_games WHERE id = ? AND status = 'active' AND version = ?)",
     values: [game.id, game.version],
@@ -378,7 +387,7 @@ async function checkpointEventExists(
 
 async function loadRequiredSnapshot(db: D1Database, gameId: string): Promise<LiveGameSnapshot> {
   const snapshot = await loadLiveGame(db, gameId);
-  if (!snapshot) throw new LiveNotFoundError(`No live game with id "${gameId}".`);
+  if (!snapshot) throw new LiveNotFoundError('There is no table at this link.');
   return snapshot;
 }
 
@@ -470,7 +479,7 @@ export async function updateLivePlayer(
   const when = activeRevision(snapshot.game);
   const player = snapshot.players.find((p) => p.playerId === args.playerId);
   if (!player) {
-    throw new LiveValidationError(`Player "${args.playerId}" is not in this live game.`);
+    throw new LiveValidationError('This player is not at the table.');
   }
   if (args.status && !['active', 'cashed_out', 'busted', 'removed'].includes(args.status)) {
     throw new LiveValidationError('Invalid player status.');
@@ -480,7 +489,7 @@ export async function updateLivePlayer(
       (entry) => entry.playerId === args.playerId && entry.voidedAt === null
     );
     if (hasEntries) {
-      throw new LiveValidationError("Void this player's entries before removing them.");
+      throw new LiveValidationError('Undo this player’s entries first.');
     }
   }
 
@@ -559,7 +568,7 @@ export async function addLiveEntry(
   if (applied(snapshot)) return snapshot;
   const when = activeRevision(snapshot.game);
   if (args.lossOffer !== undefined && !matchesLossOffer(snapshot, args)) {
-    throw new ConflictError('The table changed. Review the remaining loss before recording a payment.');
+    throw new ConflictError('The table has changed. Check the amount and try again.');
   }
   validateEntryInput(snapshot, args);
 
@@ -605,7 +614,7 @@ export async function voidLiveEntry(
   const snapshot = await loadRequiredSnapshot(db, args.gameId);
   const when = activeRevision(snapshot.game);
   const entry = snapshot.entries.find((row) => row.id === args.entryId);
-  if (!entry) throw new LiveValidationError(`No entry with id "${args.entryId}".`);
+  if (!entry) throw new LiveValidationError('This entry is not in the log any more.');
   if (entry.voidedAt !== null) return loadRequiredSnapshot(db, args.gameId);
 
   const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
@@ -659,7 +668,7 @@ export async function addChipCheckpoint(
         ? bank.chipsInPlayCents
         : bank.expectedBankOnHandCents;
   if (expected === null) {
-    throw new LiveValidationError('Set a total chip bank before verifying bank count.');
+    throw new LiveValidationError('Enter all the chips you own before you count the box.');
   }
   const delta = args.amountCents - expected;
   const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
@@ -711,7 +720,7 @@ export async function setLiveLedgerBalancing(
   if (ledgerBalancing.method === 'player' && !snapshot.players.some(
     (player) => player.playerId === ledgerBalancing.playerId && player.status !== 'removed'
   )) {
-    throw new LiveValidationError('Select a player in the live game to absorb the discrepancy.');
+    throw new LiveValidationError('Choose a player at the table to take the difference.');
   }
   const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   await batchIdempotent(db, [
@@ -746,22 +755,22 @@ export async function finalizeLiveGame(
   }
 ): Promise<{ game: DbGameSnapshot; redirectPath: string }> {
   const existing = await loadLiveGame(db, args.gameId);
-  if (!existing) throw new LiveNotFoundError(`No live game with id "${args.gameId}".`);
+  if (!existing) throw new LiveNotFoundError('There is no table at this link.');
   if (existing.game.status === 'finalized' && existing.game.finalizedGameId) {
     const game = await loadGame(db, existing.game.finalizedGameId);
-    if (!game) throw new ConflictError('Live game points at a missing finalized game.');
+    if (!game) throw new ConflictError('This game is finished, but its page is missing.');
     checkConfirmedPayments(game.payments, args.confirmedPayments);
     return { game, redirectPath: `/g/${game.game.id}` };
   }
   if (existing.game.status === 'finalizing') {
-    throw new ConflictError('Live game is already finalizing.');
+    throw new ConflictError(CLOSED.finalizing);
   }
   if (existing.game.status !== 'active') {
-    throw new LockedError(`Live game is ${existing.game.status}.`);
+    throw new LockedError(CLOSED[existing.game.status]);
   }
 
   if (args.expectedVersion !== undefined && args.expectedVersion !== existing.game.version) {
-    throw new ConflictError('Live game changed. Review the latest settlement.');
+    throw new ConflictError('The table has changed. Check the payments and try again.');
   }
   const validation = validateLiveFinalization(existing, {
     pendingCount: 0,
@@ -851,17 +860,17 @@ export function validateLiveIsolationRules(
   const playerIds = new Set(rows.map((row) => row.playerId));
   for (const rule of input) {
     if (!playerIds.has(rule.playerId) || !playerIds.has(rule.counterpartId)) {
-      throw new CreateFinalizedValidationError('Isolation rule references unknown player.');
+      throw new CreateFinalizedValidationError('A “Settles only with” rule names someone who is not in this game.');
     }
     if (rule.playerId === rule.counterpartId) {
-      throw new CreateFinalizedValidationError('Player cannot be isolated to themselves.');
+      throw new CreateFinalizedValidationError('A player cannot settle only with themselves.');
     }
   }
   const rules = normalizeLiveIsolations(input);
   const balances = applyAdjustments(rows, adjustments);
   const plan = buildSettlementPlan(balances, rules);
   if (plan.cyclePlayerIds.length > 0) {
-    throw new CreateFinalizedValidationError('Isolation rules form a cycle.');
+    throw new CreateFinalizedValidationError('Two “Settles only with” rules contradict each other.');
   }
   return rules;
 }
@@ -876,7 +885,7 @@ function validateEntryInput(
   assertCents(args.amountCents, 'amountCents', args.entryType === 'cash_out');
   const player = snapshot.players.find((p) => p.playerId === args.playerId);
   if (!player || player.status === 'removed') {
-    throw new LiveValidationError('Player must exist and not be removed.');
+    throw new LiveValidationError('This player is not at the table.');
   }
   if (args.paymentMethod && !PAYMENT_METHODS.has(args.paymentMethod)) {
     throw new LiveValidationError('Invalid payment method.');
@@ -886,11 +895,11 @@ function validateEntryInput(
       throw new LiveValidationError('Prior payment requires toPlayerId.');
     }
     if (args.toPlayerId === args.playerId) {
-      throw new LiveValidationError('Prior payment payer and recipient must differ.');
+      throw new LiveValidationError('Choose two different players.');
     }
     const target = snapshot.players.find((p) => p.playerId === args.toPlayerId);
     if (!target || target.status === 'removed') {
-      throw new LiveValidationError('Prior payment recipient must be in this live game.');
+      throw new LiveValidationError('The player who got the money is not at the table.');
     }
   }
   if (args.entryType !== 'prior_payment' && args.toPlayerId) {
@@ -907,11 +916,11 @@ function validateFinalCashout(
   finalBuyInId?: string | null
 ): void {
   if (finalBuyInId !== undefined && finalBuyInId !== latestBuyInId(snapshot.entries, playerId)) {
-    throw new LiveValidationError('Buy-in changed. Review the cashout before submitting it again.');
+    throw new LiveValidationError('The buy-in has changed. Check the cash-out and save it again.');
   }
   const alreadyFinal = snapshot.playerSummaries.find((p) => p.playerId === playerId)?.hasFinalCashout;
   if (alreadyFinal) {
-    throw new LiveValidationError('Player already has a final cashout.');
+    throw new LiveValidationError('This player has already cashed out.');
   }
 }
 
@@ -985,7 +994,7 @@ async function batchIdempotent(
   try {
     const results = await db.batch(stmts);
     if (!results.at(-1)?.meta.changes) {
-      throw new ConflictError('Live game changed. Sync the latest entries.');
+      throw new ConflictError('The table has changed. Check it and try again.');
     }
   } catch (err) {
     const message = (err as Error).message ?? '';

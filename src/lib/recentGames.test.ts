@@ -3,6 +3,7 @@ import {
   markRecentGameMissing,
   readRecentGames,
   removeRecentGame,
+  splitGameLabel,
   upsertRecentGame,
   type RecentGameEntry,
 } from './recentGames';
@@ -124,6 +125,18 @@ describe('recentGames storage', () => {
         lastVisitedAt: 200,
       },
     ]);
+  });
+
+  it('splits the label it stores into a title and a second line', () => {
+    expect(splitGameLabel(baseEntry.label)).toEqual({ title: 'Jun 11', detail: '6 players, $1,200' });
+    expect(splitGameLabel('cards · at Bo · 1 player · $12.50 in play')).toEqual({
+      title: 'cards · at Bo',
+      detail: '1 player, $12.50',
+    });
+    expect(splitGameLabel('Apr 19 · 7 players · $2,150.00 buy-in').detail).toBe(
+      '7 players, $2,150'
+    );
+    expect(splitGameLabel('Live table')).toEqual({ title: 'Live table', detail: null });
   });
 
   it('marks an existing entry missing without changing its status', () => {

@@ -57,7 +57,7 @@ describe('createGameFinalized — validation', () => {
         ...baseInput(),
         ledgerBalancing: { method: 'player', playerId: 'ghost' },
       })
-    ).rejects.toThrowError(/select a player in the ledger/i);
+    ).rejects.toThrowError(/take the difference/);
   });
 
   it('rejects an adjustment that references an unknown player', async () => {
@@ -142,7 +142,7 @@ describe('createGameFinalized — validation', () => {
       { playerId: 'c', aliasToPlayerId: 'a' },
     ];
     await expect(createGameFinalized(stubDb, input)).rejects.toThrowError(
-      /cycle/i
+      /in a circle/
     );
   });
 

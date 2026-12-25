@@ -52,7 +52,7 @@ describe('validateLiveIsolationRules', () => {
         { playerId: 'alice', counterpartId: 'bob' },
         { playerId: 'bob', counterpartId: 'alice' },
       ])
-    ).toThrow(/cycle/i);
+    ).toThrow(/contradict/);
   });
 });
 

@@ -1,11 +1,11 @@
 # settle.andrew.ee
 
-> Minimum-payment settlement for PokerNow home games. Telegram palette
-> aesthetic with shareable game links.
+> Minimum-payment settlement for PokerNow home games, with shareable game
+> links. The look is Halo in Telegram's palette, dark and light.
 
 Paste a [PokerNow](https://www.pokernow.club/) game URL → fetch the ledger →
-compute the optimized settlement plan → copy individual payments or share a
-finalized game link.
+compute the optimized settlement plan → share a link where friends see what
+they owe and tick it off.
 
 Live at **[settle.andrew.ee](https://settle.andrew.ee)** (or the deployment
 alias [settle-poker-now.pages.dev](https://settle-poker-now.pages.dev)).
@@ -37,7 +37,8 @@ alias [settle-poker-now.pages.dev](https://settle-poker-now.pages.dev)).
    nets before settlement. All local state — game id, adjustments,
    isolations, aliases — is base64url-encoded into the URL hash so
    links are shareable.
-7. Finalizing creates a shareable game link that the group can use to view
+7. "Get the shared link" (or "Finish game" at a live table) finalizes the
+   plan. It creates a shareable game link that the group can use to view
    payments and mark transfers complete.
 
 If the ledger does not balance, choose how to absorb the discrepancy before
@@ -47,6 +48,13 @@ their winnings; surplus money reduces losers' losses in proportion to their
 losses. Local choices are shared in the URL hash; live choices sync to every
 viewer. Finalization stores the selected method and corrected nets. Older
 finalized games retain their stored nets without inferring a balancing method.
+
+## Words on the page
+
+The page uses plain names for what the code calls something else: "Same person
+as" is an alias, "Settles only with" is an isolation rule, "Pays with" is a
+payment preference (rail), "Already paid" is an adjustment or prior payment,
+"Results" is the ledger, and "Get the shared link" or "Finish game" finalizes.
 
 ## Confirming payments
 
@@ -70,7 +78,8 @@ a new cashout. Older requests without the ID cannot make this check.
 ## Stack
 
 - **Vite** + **React 19** + **TypeScript** (strict mode)
-- **Tailwind CSS** — Telegram palette colour scheme (dark and light modes)
+- **Tailwind CSS** for layout; `src/styles/globals.css` owns every colour, radius,
+  curve and duration, and `tailwind.config.js` and `src/lib/motion.ts` read them
 - **Cloudflare Pages** for hosting + a Pages Function for the CSV proxy
 - **Vitest** — unit tests covering settlement, isolation chains + cycle
   detection, CSV parsing, URL parsing, money helpers, hash state
@@ -153,7 +162,7 @@ responses or rows in `function_errors`.
 │   └── api/
 │       └── ledger.ts        # CF Pages Function — proxies PokerNow CSV
 ├── src/
-│   ├── components/          # Receipt-aesthetic React UI
+│   ├── components/          # React UI: one Hero per page, then lists
 │   ├── hooks/               # useLedger, useToast
 │   ├── lib/
 │   │   ├── csv.ts           # PokerNow CSV → ParsedLedger

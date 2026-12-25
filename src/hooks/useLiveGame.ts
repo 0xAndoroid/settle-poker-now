@@ -79,7 +79,6 @@ export function useLiveGame(
   const abortRef = useRef<AbortController | null>(null);
   const version = useRef<number | null>(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const lastRefreshErrorRef = useRef<string | null>(null);
   const onErrorRef = useRef(options.onError);
   onErrorRef.current = options.onError;
 
@@ -88,7 +87,6 @@ export function useLiveGame(
       if (snapshot.game.id !== gameId || version.current === null) return;
       if (snapshot.game.version < version.current) return;
       version.current = snapshot.game.version;
-      lastRefreshErrorRef.current = null;
       if (source !== 'cache') void putCachedLiveSnapshot(snapshot);
       setState({
         status: 'success',
@@ -145,7 +143,7 @@ export function useLiveGame(
     };
   }, [acceptSnapshot, gameId]);
 
-  const refresh = useCallback(async (opts?: { background?: boolean }) => {
+  const refresh = useCallback(async () => {
     if (abortRef.current || version.current === null) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -171,9 +169,6 @@ export function useLiveGame(
               errorStatus: status,
             }
       );
-      const suppressToast = opts?.background === true && lastRefreshErrorRef.current === message;
-      lastRefreshErrorRef.current = message;
-      if (!suppressToast) onErrorRef.current?.(message);
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
     }
@@ -213,7 +208,7 @@ export function useLiveGame(
     let timer: number | null = null;
     const tick = () => {
       if (document.hidden || version.current === null) return;
-      void refresh({ background: true });
+      void refresh();
       void flush({ background: true });
     };
     const start = () => {
@@ -246,7 +241,7 @@ export function useLiveGame(
     async (choice: LiveSettlementChoice) => {
       if (!state.serverGame) return null;
       if (pendingCount > 0) {
-        onErrorRef.current?.('Sync pending live changes before finalizing.');
+        onErrorRef.current?.('Some changes are not saved yet. Wait a moment and try again.');
         return null;
       }
       try {
@@ -257,7 +252,7 @@ export function useLiveGame(
           clientEventId: newClientEventId(),
         });
       } catch (err) {
-        const message = errorMessage(err, 'Could not finalize live game.');
+        const message = errorMessage(err, 'The game could not be finished.');
         onErrorRef.current?.(message);
         return null;
       }
@@ -272,7 +267,7 @@ export function useLiveGame(
       failedOutboxItems: failedItems,
       pendingCount,
       syncState,
-      refresh: () => refresh(),
+      refresh,
       retryOutboxItem: retryItem,
       discardOutboxItem: discardItem,
       setLedgerBalancing: (ledgerBalancing: LedgerBalancing) =>
@@ -295,7 +290,7 @@ export function useLiveGame(
           body.checkpointType === 'verify_bank_count' &&
           state.game?.bankSummary.totalChipBankCents === null
         ) {
-          return Promise.reject(new Error('Set a total chip bank before verifying bank count.'));
+          return Promise.reject(new Error('Set how many chips there are in all first.'));
         }
         return enqueue({ kind: 'chip_checkpoint', body });
       },

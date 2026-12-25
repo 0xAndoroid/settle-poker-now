@@ -6,7 +6,8 @@ export default defineConfig({
   testDir: './e2e',
   workers: 1,
   timeout: 15_000,
-  use: { baseURL },
+  // The sheets open and close at once, so the checks do not wait for their motion.
+  use: { baseURL, contextOptions: { reducedMotion: 'reduce' } },
   webServer: {
     command: 'npm run worker:dev -- --ip 127.0.0.1 --port 8788',
     url: baseURL,

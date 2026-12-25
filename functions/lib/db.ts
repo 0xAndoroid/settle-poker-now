@@ -258,7 +258,7 @@ export function checkConfirmedPayments(
   const actual = canonicalPayments(payments);
   if (actual.length !== confirmed.length ||
       actual.some((row, i) => row.some((value, j) => value !== confirmed[i][j]))) {
-    throw new ConflictError('Payments changed. Refresh and review the settlement before finalizing.');
+    throw new ConflictError('The payments have changed. Reload the page and check them first.');
   }
 }
 
@@ -314,7 +314,7 @@ export async function createGameFinalized(
   if (ledgerBalancing.method === 'player' && !input.rows.some(
     (row) => row.playerId === ledgerBalancing.playerId
   )) {
-    throw new CreateFinalizedValidationError('Select a player in the ledger to absorb the discrepancy.');
+    throw new CreateFinalizedValidationError('Choose a player in this game to take the difference.');
   }
   const balanced = prepareImportedLedger(
     input.rows,
@@ -323,7 +323,7 @@ export async function createGameFinalized(
     input.roundToDollars === true
   );
   if (balanced.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0) {
-    throw new CreateFinalizedValidationError('The selected balancing method cannot absorb the discrepancy.');
+    throw new CreateFinalizedValidationError('Nobody can take the difference that way. Choose another way.');
   }
   return insertFinalizedGameSnapshot(db, {
     sourceKind: 'pokernow',
@@ -380,12 +380,12 @@ export async function insertFinalizedGameSnapshot(
   for (const r of input.isolations) {
     if (!playerIds.has(r.playerId) || !playerIds.has(r.counterpartId)) {
       throw new CreateFinalizedValidationError(
-        `Isolation rule references unknown player.`
+        'A “Settles only with” rule names someone who is not in this game.'
       );
     }
     if (r.playerId === r.counterpartId) {
       throw new CreateFinalizedValidationError(
-        'Player cannot be isolated to themselves.'
+        'A player cannot settle only with themselves.'
       );
     }
     if (!byPlayer.has(r.playerId)) byPlayer.set(r.playerId, r.counterpartId);
@@ -396,7 +396,7 @@ export async function insertFinalizedGameSnapshot(
   for (const preference of paymentPreferences) {
     if (!playerIds.has(preference.playerId)) {
       throw new CreateFinalizedValidationError(
-        `Payment preference references unknown player.`
+        'A “Pays with” choice names someone who is not in this game.'
       );
     }
     if (preference.rail !== 'venmo' && preference.rail !== 'zelle') {
@@ -415,12 +415,12 @@ export async function insertFinalizedGameSnapshot(
   for (const a of input.aliases) {
     if (!playerIds.has(a.playerId) || !playerIds.has(a.aliasToPlayerId)) {
       throw new CreateFinalizedValidationError(
-        `Alias references unknown player.`
+        'A “Same person as” choice names someone who is not in this game.'
       );
     }
     if (a.playerId === a.aliasToPlayerId) {
       throw new CreateFinalizedValidationError(
-        'Player cannot be aliased to themselves.'
+        'A player cannot be the same person as themselves.'
       );
     }
     proposed.set(a.playerId, a.aliasToPlayerId);
@@ -430,12 +430,12 @@ export async function insertFinalizedGameSnapshot(
     const target = canonicalize(proposed.get(src)!, proposed);
     if (target === null) {
       throw new CreateFinalizedValidationError(
-        'Aliases form a cycle — refusing to finalize.'
+        'The “Same person as” choices go in a circle.'
       );
     }
     if (target === src) {
       throw new CreateFinalizedValidationError(
-        `Alias for "${src}" collapses back to itself.`
+        'The “Same person as” choices go in a circle.'
       );
     }
     canonAliases.push({ playerId: src, aliasToPlayerId: target });
@@ -455,7 +455,7 @@ export async function insertFinalizedGameSnapshot(
   );
 
   if (plan.cyclePlayerIds.length) {
-    throw new CreateFinalizedValidationError('Isolation rules form a cycle.');
+    throw new CreateFinalizedValidationError('Two “Settles only with” rules contradict each other.');
   }
   const now = Date.now();
   checkConfirmedPayments(plan.txns, input.confirmedPayments);
@@ -607,7 +607,7 @@ export async function insertFinalizedGameSnapshot(
     if (live) stmts.push(...live.finish(id));
     try {
       const [created] = await db.batch(stmts);
-      if (!created.meta.changes) throw new ConflictError('Live game changed. Review the latest settlement.');
+      if (!created.meta.changes) throw new ConflictError('The table has changed. Check the payments and try again.');
     } catch (err) {
       const message = (err as Error).message ?? '';
       if (/UNIQUE.*games\.id/i.test(message) || /UNIQUE.*PRIMARY/i.test(message)) {
@@ -702,15 +702,15 @@ export async function finalizeGame(
   args: LockArgs
 ): Promise<DbGameSnapshot> {
   const current = await loadGame(db, args.gameId);
-  if (!current) throw new LockedError(`No game with id "${args.gameId}".`);
+  if (!current) throw new LockedError('There is no game at this link.');
   const { game } = current;
   checkConfirmedPayments(current.payments, args.confirmedPayments);
   if (game.finalizedAt !== null) return current;
   if (args.expectedUpdatedAt !== undefined && game.updatedAt !== args.expectedUpdatedAt) {
-    throw new ConflictError('The game changed. Review the latest settlement.');
+    throw new ConflictError('The game has changed. Check the payments and try again.');
   }
   if (!projectSettlementPlan(current).isFullyBalanced) {
-    throw new ConflictError('Cannot finalize an incomplete settlement.');
+    throw new ConflictError('The plan is not complete, so it cannot be locked.');
   }
   const when = unchanged(game);
   const now = Date.now();
@@ -727,7 +727,7 @@ export async function finalizeGame(
        WHERE id = ? AND ${when.sql}`
     ).bind(now, args.actorLabel, now, args.gameId, ...when.values),
   ]);
-  if (!update.meta.changes) throw new ConflictError('The game changed. Review the latest settlement.');
+  if (!update.meta.changes) throw new ConflictError('The game has changed. Check the payments and try again.');
   const saved = await loadGame(db, args.gameId);
   if (!saved) throw new Error('Game vanished during lock change');
   return saved;
@@ -758,7 +758,7 @@ export async function setPaymentMethods(
   const game = await loadGameRow(db, args.gameId);
   if (!game) {
     throw new PaymentMethodValidationError(
-      `No game with id "${args.gameId}".`
+      'There is no game at this link.'
     );
   }
 
@@ -835,7 +835,7 @@ export async function setGameNote(
 ): Promise<DbGameSnapshot> {
   const game = await loadGameRow(db, args.gameId);
   if (!game) {
-    throw new Error(`No game with id "${args.gameId}".`);
+    throw new Error('There is no game at this link.');
   }
   const next = normalizeNote(args.note);
   const now = Date.now();

@@ -69,6 +69,11 @@ export function canonicalOf(
   return canonical.get(playerId) ?? playerId;
 }
 
+/** How many people stand behind these ids, when two names can be one person. */
+export function countPeople(ids: Iterable<string>, canonical: ReadonlyMap<string, string>): number {
+  return new Set(Array.from(ids, (id) => canonicalOf(id, canonical))).size;
+}
+
 
 export function collapseRows(
   rows: ReadonlyArray<LedgerRow>,

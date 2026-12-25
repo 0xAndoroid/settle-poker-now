@@ -79,7 +79,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   }
 
   const game = await loadGameRow(ctx.env.DB, gameId);
-  if (!game) return errorResponse(404, `No game with id "${gameId}".`);
+  if (!game) return errorResponse(404, 'There is no game at this link.');
 
   try {
     const updated = await setPaymentMethods(ctx.env.DB, {

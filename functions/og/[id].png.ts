@@ -7,8 +7,8 @@
  *
  * Layout — by user request, the OG strips ALL chrome (no header, no
  * brand wordmark, no spotlight) and lets the ledger rows breathe:
- *   - ≤ 8 payments  → single centered column, generous vertical spacing
- *   - 9-15 payments → two columns side by side, slightly tighter dy
+ *   - ≤ 10 payments  → single centered column, tighter as rows are added
+ *   - 11-15 payments → two columns side by side
  * Font: JetBrains Mono Regular, fetched from the static-asset binding
  * once per cold start and cached in module scope.
  */
@@ -30,7 +30,7 @@ const W = 1200;
 const H = 630;
 const ID_PATTERN = /^[0-9a-z]{6,16}$/i;
 const MAX_DISPLAYED_PAYMENTS = 15;
-const SINGLE_COLUMN_LIMIT = 8;
+const SINGLE_COLUMN_LIMIT = 10;
 const FONT_PATH = '/og/JetBrainsMono-Regular.ttf';
 
 let resvgInitialized: Promise<void> | null = null;
@@ -142,10 +142,8 @@ interface PaymentRowParams {
 
 function renderRow({ layout, index, fromName, toName, amount, completed }: PaymentRowParams): string {
   const y = layout.y0 + index * layout.dy;
-  const fromColor = completed ? '#8d8e93' : '#eb5545';
-  const toColor = completed ? '#8d8e93' : '#30cf30';
+  const ink = completed ? '#8d8e93' : '#ffffff';
   const arrowColor = completed ? '#3a3a3c' : '#8d8e93';
-  const amountColor = completed ? '#8d8e93' : '#ffffff';
 
   const { charW } = layout;
   const nameWidth = layout.nameChars * charW;
@@ -158,25 +156,17 @@ function renderRow({ layout, index, fromName, toName, amount, completed }: Payme
   const truncatedFrom = escapeXml(truncate(fromName, layout.nameChars));
   const truncatedTo = escapeXml(truncate(toName, layout.nameChars));
 
-  const lines = [
-    `<text x="${fromX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${fromColor}">${truncatedFrom}</text>`,
+  return [
+    `<text x="${fromX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${ink}">${truncatedFrom}</text>`,
     `<text x="${arrowX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" fill="${arrowColor}">→</text>`,
-    `<text x="${toX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${toColor}">${truncatedTo}</text>`,
-    `<text x="${amountX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${amountColor}" text-anchor="end">${escapeXml(amount)}</text>`,
-  ];
-
-  if (completed) {
-    const strikeY = y - layout.fontSize * 0.32;
-    lines.push(
-      `<line x1="${fromX}" y1="${strikeY}" x2="${amountX}" y2="${strikeY}" stroke="#8d8e93" stroke-width="1.5" stroke-opacity="0.6" />`
-    );
-  }
-  return lines.join('');
+    `<text x="${toX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${ink}">${truncatedTo}</text>`,
+    `<text x="${amountX}" y="${y}" font-family="JetBrains Mono" font-size="${layout.fontSize}" font-weight="700" fill="${ink}" text-anchor="end">${escapeXml(amount)}</text>`,
+  ].join('');
 }
 
 function renderSvg(snap: DbGameSnapshot): string {
   const { players, payments } = snap;
-  const { isFullyBalanced, ambiguousPaymentIds } = projectSettlementPlan(snap);
+  const { isFullyBalanced, allSettled, ambiguousPaymentIds } = projectSettlementPlan(snap);
   const nameById = new Map(players.map((p) => [p.playerId, p.nickname]));
   const listed = payments.filter((p) => !ambiguousPaymentIds.has(p.id) || p.completedAt !== null);
   const orderedPayments = orderPaymentsBySenderTotal(
@@ -198,10 +188,12 @@ function renderSvg(snap: DbGameSnapshot): string {
 
   const statusMessage =
     visiblePayments.length === 0
-      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" font-weight="800" fill="#8d8e93" text-anchor="middle" letter-spacing="6">${isFullyBalanced ? 'already settled.' : 'settlement pending.'}</text>`
-      : isFullyBalanced
-        ? ''
-        : `<text x="36" y="${H - 28}" font-family="JetBrains Mono" font-size="20" fill="#8d8e93">settlement pending.</text>`;
+      ? `<text x="${W / 2}" y="${H / 2}" font-family="JetBrains Mono" font-size="44" fill="#ffffff" text-anchor="middle">${isFullyBalanced ? 'Nobody owes anything' : 'Not complete yet'}</text>`
+      : allSettled
+        ? corner('All settled', '#67ce67')
+        : isFullyBalanced
+          ? ''
+          : corner('Not complete yet', '#8d8e93');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -213,6 +205,10 @@ function renderSvg(snap: DbGameSnapshot): string {
 </svg>`;
 }
 
+function corner(text: string, fill: string): string {
+  return `<text x="36" y="${H - 28}" font-family="JetBrains Mono" font-size="24" fill="${fill}">${text}</text>`;
+}
+
 function renderPaymentRows(
   payments: ReadonlyArray<DbPayment>,
   nameById: ReadonlyMap<string, string>
@@ -222,10 +218,9 @@ function renderPaymentRows(
 
   const single = N <= SINGLE_COLUMN_LIMIT;
   const rows = single ? N : Math.ceil(N / 2);
-  const fontSize = N <= 5 ? 44 : single ? 36 : 28;
-  const dy = N <= 5 ? 76 : single ? 64 : 50;
-  const width = single ? 960 : 510;
-  const gutter = 50;
+  const [fontSize, dy] = N <= 5 ? [44, 76] : N <= 8 ? [36, 64] : single ? [30, 52] : [26, 50];
+  const width = single ? 960 : 545;
+  const gutter = 38;
   const x = (W - (single ? width : width * 2 + gutter)) / 2;
   const y0 = (H - rows * dy) / 2 + fontSize;
 
@@ -234,8 +229,11 @@ function renderPaymentRows(
   const amounts = payments.map((p) => formatDollars(p.amountCents));
   const amountChars = Math.max(...amounts.map((amount) => amount.length));
   const arrowAndGapChars = 1.5 + 2 + 1;
+  // The names share all the room the amounts leave.
+  const longestName = Math.max(...payments.flatMap((p) => [p.fromPlayerId, p.toPlayerId])
+    .map((id) => (nameById.get(id) ?? id).length));
   const available = Math.floor((width / charW - amountChars - arrowAndGapChars) / 2);
-  const nameChars = Math.max(1, Math.min(single ? 11 : 8, available));
+  const nameChars = Math.max(1, Math.min(longestName, available));
   const left = { x, width, y0, dy, fontSize, nameChars, charW };
   const right = { ...left, x: x + width + gutter };
 

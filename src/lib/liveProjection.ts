@@ -1,7 +1,8 @@
+import { chipVerdict } from './chips';
 import { compareIds } from './id';
 import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, ledgerBalancingLabel } from './ledgerBalancing';
 import { ledgerBalances } from './csv';
-import { formatDollars, formatNet } from './money';
+import { count, formatDollars } from './money';
 import { roundAdjustmentAmountsToDollars, roundLedgerRowsToDollars } from './settle';
 import type {
   Adjustment,
@@ -261,21 +262,21 @@ export function validateLiveFinalization(
     'live game is active',
     snapshot.game.status === 'active',
     true,
-    snapshot.game.status === 'active' ? null : `Current status: ${snapshot.game.status}.`
+    snapshot.game.status === 'active' ? null : 'This game is not open any more.'
   );
   addCheck(
     'outbox',
     'no pending local events',
     pendingCount === 0,
     true,
-    pendingCount === 0 ? null : `${pendingCount} unsynced event(s).`
+    pendingCount === 0 ? null : `${count(pendingCount, 'change')} not saved yet.`
   );
   addCheck(
     'activity',
     'at least one player has activity',
     hasFinancialActivity,
     true,
-    hasFinancialActivity ? null : 'Add a buy-in, cashout, or prior payment first.'
+    hasFinancialActivity ? null : 'Add a buy-in first.'
   );
 
   addCheck(
@@ -283,7 +284,9 @@ export function validateLiveFinalization(
     'every buy-in has a final cashout',
     missingFinals.length === 0,
     true,
-    missingFinals.length === 0 ? null : missingFinals.map((s) => s.name).join(', ')
+    missingFinals.length === 0
+      ? null
+      : `Still to cash out: ${missingFinals.map((s) => s.name).join(', ')}.`
   );
 
   const rawLedgerCheck = ledgerBalances(rawRows);
@@ -297,9 +300,9 @@ export function validateLiveFinalization(
     ledgerCheck.sumCents === 0,
     true,
     ledgerCheck.sumCents !== 0
-      ? `Ledger is off by ${formatNet(rawLedgerCheck.sumCents)}.`
+      ? `Nobody takes the difference of ${formatDollars(Math.abs(rawLedgerCheck.sumCents))} yet.`
       : hasProportionalAdjustments
-        ? `Raw ledger was off by ${formatNet(rawLedgerCheck.sumCents)}.`
+        ? `Raw ledger was off by ${formatDollars(rawLedgerCheck.sumCents, { signed: true })}.`
         : null,
     hasProportionalAdjustments
   );
@@ -331,7 +334,7 @@ export function validateLiveFinalization(
     'latest chip count is balanced',
     bankIsBalanced || force,
     !force,
-    bankIsBalanced ? null : chipBankDetail(bank.latestTableDeltaCents, bank.latestBankDeltaCents),
+    bankIsBalanced ? null : chipVerdict(bank)!.off.map((line) => `${line}.`).join(' '),
     !bankIsBalanced
   );
 
@@ -349,7 +352,7 @@ export function validateLiveFinalization(
     true,
     missingAdjustmentTargets.length === 0
       ? null
-      : 'One or more prior payments references a player outside the final ledger.'
+      : 'A payment under “Already paid” names someone who is not in this game.'
   );
 
   const closed = new Set<string>();
@@ -367,15 +370,17 @@ export function validateLiveFinalization(
     'one final cashout per player',
     duplicateFinals.length === 0,
     true,
-    duplicateFinals.length === 0 ? null : duplicateFinals.map((s) => s.name).join(', ')
+    duplicateFinals.length === 0
+      ? null
+      : `More than one cash-out: ${duplicateFinals.map((s) => s.name).join(', ')}. Undo the wrong one in the log.`
   );
 
   const errors = checks
     .filter((check) => check.blocking && !check.ok)
-    .map((check) => (check.detail ? `${check.label}: ${check.detail}` : check.label));
+    .map((check) => check.detail ?? check.label);
   const warnings = checks
     .filter((check) => !check.blocking && !check.ok)
-    .map((check) => (check.detail ? `${check.label}: ${check.detail}` : check.label));
+    .map((check) => check.detail ?? check.label);
 
   return {
     ok: errors.length === 0,
@@ -388,15 +393,4 @@ export function validateLiveFinalization(
     adjustments,
     proportionalAdjustments,
   };
-}
-
-function chipBankDetail(tableDelta: number | null, bankDelta: number | null): string | null {
-  const parts: string[] = [];
-  if (tableDelta !== null && tableDelta !== 0) {
-    parts.push(`table count off by ${formatDollars(tableDelta, { signed: true })}`);
-  }
-  if (bankDelta !== null && bankDelta !== 0) {
-    parts.push(`bank count off by ${formatDollars(bankDelta, { signed: true })}`);
-  }
-  return parts.length > 0 ? parts.join('; ') : null;
 }

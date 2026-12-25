@@ -1,5 +1,7 @@
+import { buildCanonicalMap, countPeople } from './aliases';
 import { encodeHash } from './hashState';
-import { formatDollars } from './money';
+import { formatDay } from './dates';
+import { count, formatDollars } from './money';
 import { gamePath, liveGamePath } from './routing';
 import type { LiveGameSnapshot, ParsedLedger, PersistedGameSnapshot } from './types';
 
@@ -142,7 +144,10 @@ export function buildPersistedRecentGameEntry(args: {
     label: gameLabel({
       title: note,
       dateMs: game.startedAt ?? game.createdAt,
-      playerCount: args.snapshot.players.length,
+      playerCount: countPeople(
+        args.snapshot.players.map((player) => player.playerId),
+        buildCanonicalMap(args.snapshot.aliases)
+      ),
       amountCents: totalBuyInCents,
       amountLabel: 'buy-in',
       fallback: `Game ${game.id}`,
@@ -209,24 +214,28 @@ function gameLabel(args: {
 }): string {
   const parts = [
     args.title || formatHistoryDate(args.dateMs) || args.fallback,
-    plural(args.playerCount, 'player'),
+    count(args.playerCount, 'player'),
   ];
   if (args.amountCents > 0) {
-    parts.push(`${formatDollars(args.amountCents, { fixedDecimals: false })} ${args.amountLabel}`);
+    parts.push(`${formatDollars(args.amountCents)} ${args.amountLabel}`);
   }
   return parts.join(' · ');
 }
 
-function plural(count: number, singular: string): string {
-  return `${count} ${singular}${count === 1 ? '' : 's'}`;
+/**
+ * The stored label in two parts: the date or note, then players and money.
+ * It is the inverse of gameLabel; a label in another form is all title. Labels
+ * stored by earlier versions still have cents on whole amounts.
+ */
+export function splitGameLabel(label: string): { title: string; detail: string | null } {
+  const parts = /^(.+) · ([\d,]+ players?)(?: · (\S+) (?:buy-in|in play))?$/.exec(label);
+  if (!parts) return { title: label, detail: null };
+  const amount = parts[3]?.replace(/\.00$/, '');
+  return { title: parts[1]!, detail: [parts[2], amount].filter(Boolean).join(', ') };
 }
 
 function formatHistoryDate(ms: number): string | null {
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-  }).format(new Date(ms));
+  return Number.isFinite(ms) && ms > 0 ? formatDay(ms) : null;
 }
 
 function writeRecentGames(storage: RecentGamesStorage | null, entries: RecentGameEntry[]): void {

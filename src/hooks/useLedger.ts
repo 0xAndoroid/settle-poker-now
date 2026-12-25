@@ -1,34 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '@/lib/apiClient';
-import { errorStatus as getErrorStatus } from '@/lib/errors';
+import { isConnectionError } from '@/lib/errors';
 import { ledgerProxyUrl } from '@/lib/pokernow';
 import type { LedgerUnit } from '@/lib/types';
 
-export type LedgerStatus = 'idle' | 'loading' | 'success' | 'error';
+/** Why there is no game: a wrong link, PokerNow itself, this device, or the way between. */
+export type LedgerProblem = 'missing' | 'unanswered' | 'offline' | 'disconnected';
 
-export interface LedgerState {
-  status: LedgerStatus;
-  /** Raw CSV body returned by the proxy. Kept around so we can re-parse on unit-override changes. */
-  csv: string | null;
-  /**
-   * Authoritative unit hint from the worker (sourced from PokerNow's
-   * hand-replayer API). `null` if the worker couldn't determine it (the
-   * parser falls back to its heuristic).
-   */
-  headerUnit: LedgerUnit | null;
-  error: string | null;
-  errorStatus: number | null;
-  gameId: string | null;
-}
+export type LedgerState =
+  | { status: 'idle'; gameId: null }
+  | { status: 'loading'; gameId: string }
+  | {
+      status: 'success';
+      gameId: string;
+      /** Raw CSV body returned by the proxy. Kept around so we can re-parse on unit-override changes. */
+      csv: string;
+      /**
+       * Authoritative unit hint from the worker (sourced from PokerNow's
+       * hand-replayer API). `null` if the worker couldn't determine it (the
+       * parser falls back to its heuristic).
+       */
+      headerUnit: LedgerUnit | null;
+    }
+  | { status: 'error'; gameId: string; problem: LedgerProblem };
 
-const INITIAL: LedgerState = {
-  status: 'idle',
-  csv: null,
-  headerUnit: null,
-  error: null,
-  errorStatus: null,
-  gameId: null,
-};
+const IDLE: LedgerState = { status: 'idle', gameId: null };
 
 const LEDGER_FETCH_TIMEOUT_MS = 15_000;
 
@@ -40,8 +35,11 @@ function readUnitHeader(headerValue: string | null): LedgerUnit | null {
   return null;
 }
 
-export function useLedger() {
-  const [state, setState] = useState<LedgerState>(INITIAL);
+/** Loads one PokerNow game at a time; `initialGameId` is the one in the address. */
+export function useLedger(initialGameId: string | null) {
+  const [state, setState] = useState<LedgerState>(
+    initialGameId ? { status: 'loading', gameId: initialGameId } : IDLE
+  );
   const abortRef = useRef<AbortController | null>(null);
 
   const fetchGame = useCallback(async (gameId: string) => {
@@ -54,48 +52,30 @@ export function useLedger() {
       controller.abort();
     }, LEDGER_FETCH_TIMEOUT_MS);
 
-    setState({ ...INITIAL, status: 'loading', gameId });
+    setState({ status: 'loading', gameId });
 
     try {
       const res = await fetch(ledgerProxyUrl(gameId), {
         signal: controller.signal,
         headers: { Accept: 'text/csv' },
       });
-
       if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        throw new ApiError(
-          res.status,
-          `Couldn't fetch ledger (HTTP ${res.status}). ${detail.slice(0, 200) || 'Check the game URL.'}`
-        );
+        // 400 is an id PokerNow could never have given out.
+        const problem = res.status === 404 || res.status === 400 ? 'missing' : 'unanswered';
+        setState({ status: 'error', gameId, problem });
+        return;
       }
-
       const csv = await res.text();
       const headerUnit = readUnitHeader(res.headers.get('X-Pokernow-Cents'));
-
-      setState({
-        status: 'success',
-        csv,
-        headerUnit,
-        error: null,
-        errorStatus: null,
-        gameId,
-      });
+      setState({ status: 'success', gameId, csv, headerUnit });
     } catch (err) {
       if ((err as Error).name === 'AbortError' && !timedOut) return;
-      const message = timedOut
-        ? 'Could not fetch ledger — PokerNow did not respond within 15 seconds. The game may not exist or may be private.'
-        : err instanceof Error
-          ? err.message
-          : 'Unknown error';
-      setState({
-        status: 'error',
-        csv: null,
-        headerUnit: null,
-        error: message,
-        errorStatus: timedOut ? null : getErrorStatus(err),
-        gameId,
-      });
+      const problem = !isConnectionError(err)
+        ? 'unanswered'
+        : navigator.onLine
+          ? 'disconnected'
+          : 'offline';
+      setState({ status: 'error', gameId, problem });
     } finally {
       window.clearTimeout(timeout);
       if (abortRef.current === controller) abortRef.current = null;
@@ -104,12 +84,13 @@ export function useLedger() {
 
   const reset = useCallback(() => {
     abortRef.current?.abort();
-    setState(INITIAL);
+    setState(IDLE);
   }, []);
 
   useEffect(() => {
+    if (initialGameId) void fetchGame(initialGameId);
     return () => abortRef.current?.abort();
-  }, []);
+  }, [fetchGame, initialGameId]);
 
   return { state, fetchGame, reset };
 }

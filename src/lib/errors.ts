@@ -1,6 +1,16 @@
 import { ApiError } from './apiClient';
 
-export function errorMessage(err: unknown, fallback = 'Unknown error'): string {
+/** fetch() rejects with a TypeError when no answer came back at all. */
+export function isConnectionError(err: unknown): boolean {
+  return err instanceof TypeError;
+}
+
+export function connectionProblem(): string {
+  return navigator.onLine ? 'The connection failed.' : 'You are offline.';
+}
+
+export function errorMessage(err: unknown, fallback = 'Something went wrong.'): string {
+  if (isConnectionError(err)) return connectionProblem();
   if (err instanceof Error) return err.message;
   return fallback;
 }

@@ -101,13 +101,35 @@ export function ledgerBalancingLabel(
     : 'split among losers in proportion to their losses';
 }
 
-export function formatImbalanceConfirmation(
-  rawDeltaCents: number,
+/** What happened, for a game whose results do not add up. */
+export function describeDifference(rows: ReadonlyArray<LedgerRow>): string {
+  let boughtIn = 0;
+  let cashedOut = 0;
+  let deltaCents = 0;
+  for (const row of rows) {
+    boughtIn += row.buyInCents;
+    cashedOut += row.buyOutCents;
+    deltaCents += row.netCents;
+  }
+  const outcome = `${formatDollars(Math.abs(deltaCents))} is ${deltaCents > 0 ? 'missing' : 'left over'}`;
+  // An export may carry results without the buy-ins behind them.
+  return cashedOut - boughtIn === deltaCents
+    ? `Players bought in for ${formatDollars(boughtIn)} and cashed out ${formatDollars(cashedOut)}, so ${outcome}.`
+    : `The results do not add up: ${outcome}.`;
+}
+
+/** Who bears the difference under the chosen method. */
+export function describeSplit(
   balancing: LedgerBalancing,
+  deltaCents: number,
   players: ReadonlyArray<{ playerId: string; nickname: string }>
-): string | null {
-  if (rawDeltaCents === 0) return null;
-  const amount = formatDollars(Math.abs(rawDeltaCents));
-  const difference = rawDeltaCents > 0 ? 'missing' : 'surplus';
-  return `There's ${amount} ${difference}. The correction will be ${ledgerBalancingLabel(balancing, rawDeltaCents, players)}.`;
+): string {
+  if (balancing.method === 'cashout') return 'It is split in proportion to each cash-out.';
+  if (balancing.method === 'player') {
+    const name = players.find((p) => p.playerId === balancing.playerId)?.nickname;
+    return name ? `${name} takes all of it.` : 'Nobody is chosen to take it.';
+  }
+  return deltaCents > 0
+    ? 'Winners get less, in proportion to what they won.'
+    : 'Losers pay less, in proportion to what they lost.';
 }

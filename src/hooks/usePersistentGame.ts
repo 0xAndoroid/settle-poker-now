@@ -20,11 +20,22 @@ interface PersistentGameState {
   errorStatus: number | null;
 }
 
+const LOADING: PersistentGameState = {
+  status: 'loading',
+  game: null,
+  error: null,
+  errorStatus: null,
+};
+
 const POLL_INTERVAL_MS = 8000;
+
 interface UsePersistentGameOptions {
+  /** The game this browser has just created, shown while the first request runs. */
+  initialGame?: PersistedGameSnapshot | null;
   /**
    * Called whenever a mutation fails. Lets the caller surface a toast.
    * The optimistic UI update is reverted automatically before this fires.
+   * A failed load or poll is state instead: it is `state.error` until one succeeds.
    */
   onError?: (message: string) => void;
 }
@@ -65,15 +76,14 @@ export function usePersistentGame(
   refresh: () => Promise<void>;
   togglePayment: (paymentId: string, completed: boolean) => Promise<void>;
   savePaymentMethods: (args: SavePaymentMethodsArgs) => Promise<boolean>;
-  saveNote: (note: string | null) => Promise<void>;
+  saveNote: (note: string | null) => Promise<boolean>;
   finalizeLegacy: () => Promise<boolean>;
 } {
-  const [state, setState] = useState<PersistentGameState>({
-    status: 'loading',
-    game: null,
-    error: null,
-    errorStatus: null,
-  });
+  const [state, setState] = useState<PersistentGameState>(() =>
+    options.initialGame?.game.id === gameId
+      ? { status: 'success', game: options.initialGame, error: null, errorStatus: null }
+      : LOADING
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   const writes = useRef(new Map<string, Promise<void>>());
@@ -108,20 +118,19 @@ export function usePersistentGame(
       const status = getErrorStatus(err);
       setState((prev) =>
         // Don't tear down a successfully-loaded view on a transient
-        // poll error; surface it via toast and keep the last good state.
+        // poll error; keep the last good state and say so on the page.
         prev.game
           ? { status: 'success', game: prev.game, error: message, errorStatus: status }
           : { status: 'error', game: null, error: message, errorStatus: status }
       );
-      onErrorRef.current?.(message);
     }
   }, [accept, gameId]);
 
   useEffect(() => {
-    setState({ status: 'loading', game: null, error: null, errorStatus: null });
-    refresh();
+    setState((prev) => (prev.game?.game.id === gameId ? prev : LOADING));
+    void refresh();
     return () => abortRef.current?.abort();
-  }, [refresh]);
+  }, [gameId, refresh]);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -156,10 +165,8 @@ export function usePersistentGame(
   }, [refresh]);
 
   const reportError = useCallback((err: unknown) => {
-    const message = errorMessage(err);
-    onErrorRef.current?.(message);
+    onErrorRef.current?.(`Not saved. ${errorMessage(err)}`);
   }, []);
-
 
   const togglePayment = useCallback(
     async (paymentId: string, completed: boolean) => {
@@ -225,8 +232,10 @@ export function usePersistentGame(
       try {
         const game = await setGameNoteRemote({ gameId, note, actorLabel });
         accept(game);
+        return true;
       } catch (err) {
         reportError(err);
+        return false;
       }
     },
     [accept, actorLabel, gameId, reportError]

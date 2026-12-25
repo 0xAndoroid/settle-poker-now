@@ -1,17 +1,40 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { EmptyPanelMessage, FormError } from './FormControls';
-import { LiveEntrySheet, type LiveEntryMode } from './LiveEntrySheet';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
-import { cn } from '@/lib/cn';
-import { latestBuyInId } from '@/lib/liveProjection';
+import { useFocusReturn } from '@/hooks/useFocusReturn';
 import { errorMessage } from '@/lib/errors';
-import { hasLivePlayerNameConflict, matchesLossOffer, sendLossToHostOffer, type SendLossToHostOffer } from '@/lib/livePlayers';
-import { formatDollars, formatNet } from '@/lib/money';
-import type { LiveEntry, LiveEntryInput, LiveGameSnapshot, LivePlayerStatus, LivePlayerSummary } from '@/lib/types';
+import {
+  hasLivePlayerNameConflict,
+  matchesLossOffer,
+  sendLossToHostOffer,
+  type SendLossToHostOffer,
+} from '@/lib/livePlayers';
+import { formatDollars } from '@/lib/money';
+import type {
+  LiveEntry,
+  LiveEntryInput,
+  LiveGameSnapshot,
+  LivePlayerStatus,
+  LivePlayerSummary,
+} from '@/lib/types';
+import { FormError } from './FormControls';
+import { Triangle } from './Icons';
+import { LiveEntryForm, type LiveEntryMode } from './LiveEntryForm';
+import { Reveal } from './Reveal';
+
+/** The one buy-in or cash-out form that is open at the table. */
+export interface OpenEntry {
+  mode: LiveEntryMode;
+  playerId: string;
+  /** The buy-in that a final cash-out closes. */
+  finalBuyInId?: string | null;
+}
 
 interface LivePlayersPanelProps {
   snapshot: LiveGameSnapshot;
   roundToDollars: boolean;
+  entry: OpenEntry | null;
+  onOpenEntry: (mode: LiveEntryMode, playerId: string) => void;
+  onCloseEntry: () => void;
   onError: (message: string) => void;
   confirm: ConfirmFn;
   onAddPlayer: (name: string, isHost?: boolean) => Promise<void>;
@@ -23,9 +46,14 @@ interface LivePlayersPanelProps {
   onVoidEntry: (entryId: string, reason?: string | null) => Promise<void>;
 }
 
+const TAKEN = 'Someone at the table has that name already.';
+
 export function LivePlayersPanel({
   snapshot,
   roundToDollars,
+  entry,
+  onOpenEntry,
+  onCloseEntry,
   onError,
   confirm,
   onAddPlayer,
@@ -36,80 +64,48 @@ export function LivePlayersPanel({
   const latest = useRef({ snapshot, roundToDollars });
   latest.current = { snapshot, roundToDollars };
   const [name, setName] = useState('');
+  const nameRef = useRef<HTMLInputElement>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [rename, setRename] = useState<{ playerId: string; name: string } | null>(null);
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
-  const [sheet, setSheet] = useState<{
-    mode: LiveEntryMode;
-    finalBuyInId?: string | null;
-    playerId: string;
-  } | null>(null);
-  const [expandedPlayerId, setExpandedPlayerId] = useState<string | null>(null);
+  const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
   const [sendingLossPlayerId, setSendingLossPlayerId] = useState<string | null>(null);
 
-  const openCashout = (playerId: string) => setSheet({
-    mode: 'cash_out', playerId, finalBuyInId: latestBuyInId(snapshot.entries, playerId),
-  });
-
-  const host = snapshot.players.find((player) => player.playerId === snapshot.game.hostPlayerId);
-  const duplicateName = name.trim().length > 0 && hasLivePlayerNameConflict(snapshot, name);
-  const addPlayerError = duplicateName ? 'player already exists' : nameError;
   const recentAmounts = useMemo(() => {
     return snapshot.entries
-      .filter((entry) => entry.voidedAt === null && entry.amountCents > 0)
+      .filter((row) => row.voidedAt === null && row.amountCents > 0)
       .slice(-6)
-      .map((entry) => entry.amountCents)
+      .map((row) => row.amountCents)
       .reverse();
   }, [snapshot.entries]);
 
   const addPlayer = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed) return;
-    if (duplicateName) {
-      setNameError('player already exists');
-      return;
-    }
+    if (!trimmed || adding) return;
+    if (hasLivePlayerNameConflict(snapshot, trimmed)) return setNameError(TAKEN);
     setNameError(null);
     setAdding(true);
     try {
       await onAddPlayer(trimmed, snapshot.players.length === 0);
       setName('');
+      // Players sit down one after the other.
+      nameRef.current?.focus();
     } catch (err) {
-      setNameError(errorMessage(err, 'Could not add player.'));
+      setNameError(errorMessage(err));
     } finally {
       setAdding(false);
     }
   };
 
-  const submitRename = async (event: FormEvent, playerId: string) => {
-    event.preventDefault();
-    if (!rename || rename.playerId !== playerId) return;
-    const trimmed = rename.name.trim();
-    if (!trimmed) {
-      setRenameError('name is required');
-      return;
-    }
-    if (hasLivePlayerNameConflict(snapshot, trimmed, playerId)) {
-      setRenameError('player already exists');
-      return;
-    }
-    setRenameError(null);
-    setRenaming(true);
-    try {
-      await onUpdatePlayer(playerId, { name: trimmed });
-      setRename(null);
-    } catch (err) {
-      setRenameError(errorMessage(err, 'Could not rename player.'));
-    } finally {
-      setRenaming(false);
-    }
+  const rename = async (playerId: string, next: string) => {
+    const trimmed = next.trim();
+    if (!trimmed) throw new Error('Enter a name.');
+    if (hasLivePlayerNameConflict(snapshot, trimmed, playerId)) throw new Error(TAKEN);
+    await onUpdatePlayer(playerId, { name: trimmed });
   };
 
   const sendLossToHost = async (summary: LivePlayerSummary, offer: SendLossToHostOffer) => {
-    const entry: LiveEntryInput = {
+    const payment: LiveEntryInput = {
       playerId: summary.playerId,
       entryType: 'prior_payment',
       amountCents: offer.amountCents,
@@ -118,460 +114,360 @@ export function LivePlayersPanel({
       note: 'full loss sent to host',
     };
     const confirmed = await confirm({
-      title: `Send ${summary.name}'s loss to the host?`,
-      confirmLabel: 'record payment',
+      title: `Did ${summary.name} pay ${offer.hostName}?`,
+      confirmLabel: 'Record it',
       body: (
         <p>
-          Records that <span className="font-semibold text-fg">{summary.name}</span> paid{' '}
-          <span className="font-semibold text-fg">{offer.hostName}</span>{' '}
-          <span className="num text-fg">{formatDollars(offer.amountCents)}</span> — their
-          full remaining loss. It shows in the activity log like any payment and can be voided
-          there.
+          This records {formatDollars(offer.amountCents)} from {summary.name} to {offer.hostName},
+          all that {summary.name} still owes. You can undo it later.
         </p>
       ),
     });
     if (!confirmed) return;
-    if (latest.current.roundToDollars !== roundToDollars ||
-        !matchesLossOffer(latest.current.snapshot, entry)) {
-      onError('The table changed. Review the remaining loss before recording a payment.');
+    if (
+      latest.current.roundToDollars !== roundToDollars ||
+      !matchesLossOffer(latest.current.snapshot, payment)
+    ) {
+      onError('The table has changed. Check the amount and try again.');
       return;
     }
     setSendingLossPlayerId(summary.playerId);
     try {
-      await onAddEntry(entry);
+      await onAddEntry(payment);
     } finally {
       setSendingLossPlayerId(null);
     }
   };
 
-  const renderRenameForm = (
-    playerId: string,
-    {
-      className,
-      inputClassName,
-      actionsClassName,
-      saveClassName,
-      cancelClassName,
-    }: {
-      className: string;
-      inputClassName: string;
-      actionsClassName: string;
-      saveClassName: string;
-      cancelClassName: string;
-    }
-  ) => (
-    <form onSubmit={(event) => void submitRename(event, playerId)} className={className}>
-      <input
-        value={rename?.playerId === playerId ? rename.name : ''}
-        onChange={(event) => {
-          setRename({ playerId, name: event.target.value });
-          if (renameError) setRenameError(null);
-        }}
-        className={inputClassName}
-        autoComplete="off"
-        autoFocus
-        disabled={renaming}
-      />
-      <div className={actionsClassName}>
-        <button type="submit" className={saveClassName} disabled={renaming}>
-          save
-        </button>
-        <button
-          type="button"
-          className={cancelClassName}
-          onClick={() => {
-            setRename(null);
-            setRenameError(null);
-          }}
-          disabled={renaming}
-        >
-          cancel
-        </button>
-      </div>
-      {renameError && <FormError className="max-w-[220px]">{renameError}</FormError>}
-    </form>
-  );
-
   return (
-    <section className="card kc-blue" aria-labelledby="live-players-heading">
-      <div className="card-header px-3 py-2.5 sm:px-[18px] sm:py-[14px]">
-        <span id="live-players-heading" className="ticker-label-strong">
-          players
-          <span className="text-fg-mute font-normal ml-2">· {snapshot.playerSummaries.length}</span>
-        </span>
-        {host && (
-          <span className="pill max-w-[190px] truncate sm:max-w-none">
-            host · {host.name}
-          </span>
-        )}
+    <section className="card" aria-labelledby="players-heading">
+      <div className="card-head">
+        <h2 id="players-heading">
+          Players
+          {snapshot.playerSummaries.length > 0 && (
+            <span className="num ml-2 text-[0.875rem] font-medium text-muted">
+              {snapshot.playerSummaries.length}
+            </span>
+          )}
+        </h2>
       </div>
 
-      <form onSubmit={addPlayer} className="border-b border-line p-2.5 sm:p-4 flex gap-2">
-        <div className="min-w-0 flex-1 space-y-2">
+      <ul className="rows">
+        {snapshot.playerSummaries.map((summary) => {
+          const { playerId } = summary;
+          const offer = sendLossToHostOffer(snapshot, summary, roundToDollars);
+          return (
+            <LivePlayerRow
+              key={playerId}
+              summary={summary}
+              lastEntry={findLastEntry(snapshot.entries, playerId)}
+              playerName={(id) => snapshot.players.find((p) => p.playerId === id)?.name ?? id}
+              offer={offer}
+              sendingLoss={sendingLossPlayerId === playerId}
+              onSendLoss={() => offer && void sendLossToHost(summary, offer)}
+              open={openPlayerId === playerId}
+              onToggle={() =>
+                setOpenPlayerId((current) => (current === playerId ? null : playerId))
+              }
+              entry={entry?.playerId === playerId ? entry : null}
+              recentAmounts={recentAmounts}
+              onOpenEntry={(mode) => onOpenEntry(mode, playerId)}
+              onCloseEntry={onCloseEntry}
+              onAddEntry={onAddEntry}
+              onRename={(next) => rename(playerId, next)}
+              onMakeHost={() => void onUpdatePlayer(playerId, { isHost: true })}
+              onUndo={(entryId) => void onVoidEntry(entryId, 'voided from player panel')}
+            />
+          );
+        })}
+      </ul>
+
+      <form onSubmit={(event) => void addPlayer(event)} className="mt-2 grid gap-2 pb-1">
+        <div className="flex items-center gap-2.5">
           <input
+            ref={nameRef}
             value={name}
             onChange={(event) => {
               setName(event.target.value);
-              if (nameError) setNameError(null);
+              setNameError(null);
             }}
-            placeholder="add player"
-            className="field h-11 min-h-11 text-[14px]"
+            placeholder="Name"
+            aria-label="Name of a new player"
+            className="field"
             autoComplete="off"
-            aria-invalid={addPlayerError ? 'true' : 'false'}
+            aria-invalid={nameError !== null}
           />
-          {addPlayerError && <FormError>{addPlayerError}</FormError>}
+          <button type="submit" className="btn" disabled={adding || !name.trim()}>
+            Add
+          </button>
         </div>
-        <button
-          type="submit"
-          className="btn btn-fill h-11 min-w-[64px] px-4"
-          disabled={adding || !name.trim() || duplicateName}
-        >
-          add
-        </button>
+        {nameError && <FormError>{nameError}</FormError>}
       </form>
-
-      <div>
-        {snapshot.playerSummaries.length === 0 ? (
-          <EmptyPanelMessage>Add players as they sit down.</EmptyPanelMessage>
-        ) : (
-          snapshot.playerSummaries.map((summary) => {
-            const player = snapshot.players.find((p) => p.playerId === summary.playerId);
-            if (!player) return null;
-            const lastEntry = findLastEntry(snapshot.entries, summary.playerId);
-            const hasFinalCashout = summary.hasFinalCashout;
-            const isExpanded = expandedPlayerId === summary.playerId;
-            const lossOffer = sendLossToHostOffer(snapshot, summary, roundToDollars);
-            const sendingLoss = sendingLossPlayerId === summary.playerId;
-            return (
-              <div key={summary.playerId} className="border-b border-line last:border-b-0">
-                <div className="sm:hidden px-2.5 py-1.5">
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                    <div className="min-w-0">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <h3 className="truncate text-[14px] font-semibold leading-tight">
-                          {summary.name}
-                        </h3>
-                        {summary.isHost && (
-                          <span className="pill h-5 px-1.5 text-[9px] tracking-[0.1em]">
-                            host
-                          </span>
-                        )}
-                        <span className="pill h-5 px-1.5 text-[9px] tracking-[0.1em]">
-                          {compactStatus(summary.status)}
-                        </span>
-                      </div>
-                      <div className="mt-1 grid grid-cols-3 gap-2">
-                        <Metric label="in" value={formatDollars(summary.buyInCents)} compact />
-                        <Metric label="out" value={formatDollars(summary.cashOutCents)} compact />
-                        <Metric label="net" value={formatNet(summary.netCents)} compact />
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <CompactActionButton
-                        label="+in"
-                        ariaLabel={`add buy-in for ${summary.name}`}
-                        onClick={() => setSheet({ mode: 'buy_in', playerId: summary.playerId })}
-                      />
-                      <CompactActionButton
-                        label="out"
-                        ariaLabel={`add cashout for ${summary.name}`}
-                        disabled={hasFinalCashout}
-                        onClick={() => openCashout(summary.playerId)}
-                      />
-                      <CompactActionButton
-                        label="more"
-                        ariaLabel={`${isExpanded ? 'hide' : 'show'} more actions for ${summary.name}`}
-                        ariaExpanded={isExpanded}
-                        onClick={() =>
-                          setExpandedPlayerId((current) =>
-                            current === summary.playerId ? null : summary.playerId
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-                  {(summary.priorPaymentCents > 0 || summary.priorReceivedCents > 0) && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-fg-dim">
-                      {summary.priorPaymentCents > 0 && (
-                        <span className="pill h-5 px-1.5">
-                          paid {formatDollars(summary.priorPaymentCents)}
-                        </span>
-                      )}
-                      {summary.priorReceivedCents > 0 && (
-                        <span className="pill h-5 px-1.5">
-                          received {formatDollars(summary.priorReceivedCents)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {lossOffer && (
-                    <SendLossToHostButton
-                      playerName={summary.name}
-                      offer={lossOffer}
-                      busy={sendingLoss}
-                      className="mt-1.5"
-                      onClick={() => void sendLossToHost(summary, lossOffer)}
-                    />
-                  )}
-                </div>
-
-                {isExpanded && (
-                  <div className="sm:hidden border-t border-line px-2.5 pb-2 pt-1.5">
-                    {rename?.playerId === summary.playerId ? (
-                      renderRenameForm(summary.playerId, {
-                        className: 'space-y-2',
-                        inputClassName: 'field h-11 min-h-11 py-2 text-[14px]',
-                        actionsClassName: 'grid grid-cols-2 gap-1.5',
-                        saveClassName: 'btn btn-fill h-11',
-                        cancelClassName: 'btn h-11',
-                      })
-                    ) : (
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <ActionButton
-                          label="rename"
-                          onClick={() => {
-                            setRename({ playerId: summary.playerId, name: summary.name });
-                            setRenameError(null);
-                            setExpandedPlayerId(summary.playerId);
-                          }}
-                        />
-                        <ActionButton
-                          label="host"
-                          disabled={summary.isHost}
-                          onClick={() => void onUpdatePlayer(summary.playerId, { isHost: true })}
-                        />
-                        <ActionButton
-                          label="void last"
-                          disabled={!lastEntry}
-                          onClick={() =>
-                            lastEntry && void onVoidEntry(lastEntry.id, 'voided from player panel')
-                          }
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="hidden sm:block p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-[16px] font-semibold leading-tight">{summary.name}</h3>
-                        {summary.isHost && <span className="pill">host</span>}
-                        <span className="pill">{summary.status}</span>
-                      </div>
-                      <div className="mt-2 grid grid-cols-3 gap-3 text-[12px]">
-                        <Metric label="in" value={formatDollars(summary.buyInCents)} />
-                        <Metric label="out" value={formatDollars(summary.cashOutCents)} />
-                        <Metric label="net" value={formatNet(summary.netCents)} />
-                      </div>
-                      {(summary.priorPaymentCents > 0 || summary.priorReceivedCents > 0) && (
-                        <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-fg-dim">
-                          {summary.priorPaymentCents > 0 && (
-                            <span className="pill">
-                              paid {formatDollars(summary.priorPaymentCents)}
-                            </span>
-                          )}
-                          {summary.priorReceivedCents > 0 && (
-                            <span className="pill">
-                              received {formatDollars(summary.priorReceivedCents)}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    {rename?.playerId === summary.playerId ? (
-                      renderRenameForm(summary.playerId, {
-                        className: 'min-w-[180px] space-y-2',
-                        inputClassName: 'field min-h-9 py-1.5 text-[13px]',
-                        actionsClassName: 'flex gap-2',
-                        saveClassName: 'btn btn-fill btn-sm',
-                        cancelClassName: 'btn btn-sm',
-                      })
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm min-h-[36px]"
-                        onClick={() => {
-                          setRename({ playerId: summary.playerId, name: summary.name });
-                          setRenameError(null);
-                        }}
-                      >
-                        rename
-                      </button>
-                    )}
-                  </div>
-
-                  {lossOffer && (
-                    <SendLossToHostButton
-                      playerName={summary.name}
-                      offer={lossOffer}
-                      busy={sendingLoss}
-                      onClick={() => void sendLossToHost(summary, lossOffer)}
-                    />
-                  )}
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <ActionButton
-                      label="buy-in"
-                      onClick={() => setSheet({ mode: 'buy_in', playerId: summary.playerId })}
-                    />
-                    <ActionButton
-                      label="cashout"
-                      disabled={hasFinalCashout}
-                      onClick={() => openCashout(summary.playerId)}
-                    />
-                    <ActionButton
-                      label="host"
-                      disabled={summary.isHost}
-                      onClick={() => void onUpdatePlayer(summary.playerId, { isHost: true })}
-                    />
-                    <ActionButton
-                      label="void last"
-                      disabled={!lastEntry}
-                      onClick={() =>
-                        lastEntry && void onVoidEntry(lastEntry.id, 'voided from player panel')
-                      }
-                    />
-                  </div>
-                </div>
-
-                {sheet?.playerId === summary.playerId && (
-                  <LiveEntrySheet
-                    key={sheet.mode}
-                    mode={sheet.mode}
-                    player={summary}
-                    recentAmounts={recentAmounts}
-                    onCancel={() => setSheet(null)}
-                    onSubmit={async ({ amountCents, isFinal }) => {
-                      await onAddEntry({
-                        playerId: summary.playerId,
-                        entryType: sheet.mode,
-                        amountCents,
-                        isFinal,
-                        finalBuyInId: isFinal ? sheet.finalBuyInId : undefined,
-                      });
-                    }}
-                  />
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
     </section>
   );
 }
 
-function Metric({
-  label,
-  value,
-  compact = false,
-}: {
-  label: string;
-  value: string;
-  compact?: boolean;
-}) {
-  return (
-    <div className="min-w-0">
-      <div className={compact ? 'ticker-label text-[8px] leading-none' : 'ticker-label'}>
-        {label}
-      </div>
-      <div
-        className={
-          compact
-            ? 'num truncate text-[11px] leading-tight font-semibold text-fg'
-            : 'num font-semibold text-fg'
-        }
-      >
-        {value}
-      </div>
-    </div>
-  );
+interface LivePlayerRowProps {
+  summary: LivePlayerSummary;
+  lastEntry: LiveEntry | null;
+  playerName: (id: string) => string;
+  offer: SendLossToHostOffer | null;
+  sendingLoss: boolean;
+  onSendLoss: () => void;
+  open: boolean;
+  onToggle: () => void;
+  entry: OpenEntry | null;
+  recentAmounts: number[];
+  onOpenEntry: (mode: LiveEntryMode) => void;
+  onCloseEntry: () => void;
+  onAddEntry: (body: LiveEntryInput) => Promise<void>;
+  onRename: (name: string) => Promise<void>;
+  onMakeHost: () => void;
+  onUndo: (entryId: string) => void;
 }
 
-function SendLossToHostButton({
+function LivePlayerRow({
+  summary,
+  lastEntry,
   playerName,
   offer,
-  busy,
-  className,
-  onClick,
-}: {
-  playerName: string;
-  offer: SendLossToHostOffer;
-  busy: boolean;
-  className?: string;
-  onClick: () => void;
-}) {
+  sendingLoss,
+  onSendLoss,
+  open,
+  onToggle,
+  entry,
+  recentAmounts,
+  onOpenEntry,
+  onCloseEntry,
+  onAddEntry,
+  onRename,
+  onMakeHost,
+  onUndo,
+}: LivePlayerRowProps) {
+  const [renaming, setRenaming] = useState(false);
+  // The form closes with what it showed, after `entry` is gone.
+  const lastOpened = useRef(entry);
+  if (entry) lastOpened.current = entry;
+  const shown = lastOpened.current;
+  const { name } = summary;
+  const rowRef = useRef<HTMLButtonElement>(null);
+  const buyInRef = useRef<HTMLButtonElement>(null);
+  const cashOutRef = useRef<HTMLButtonElement>(null);
+  const renameRef = useRef<HTMLButtonElement>(null);
+  // Someone who is out has no such button any more, only the row.
+  useFocusReturn(
+    entry !== null,
+    () => (shown?.mode === 'cash_out' ? cashOutRef : buyInRef).current ?? rowRef.current
+  );
+  useFocusReturn(renaming, () => renameRef.current);
+
   return (
-    <button
-      type="button"
-      aria-label={`record that ${playerName} sent ${formatDollars(offer.amountCents)} to ${offer.hostName}`}
-      onClick={onClick}
-      disabled={busy}
-      className={cn(
-        'btn h-11 w-full border-accent text-accent text-[11px] font-bold uppercase tracking-[0.08em]',
-        className
-      )}
-    >
-      {busy ? 'recording...' : `send loss to host · ${formatDollars(offer.amountCents)}`}
-    </button>
+    <li className="row" id={`player-${summary.playerId}`}>
+      <div className="row-line flex items-center justify-between gap-2">
+        <button
+          ref={rowRef}
+          type="button"
+          className="row-press min-w-0"
+          aria-expanded={open}
+          onClick={() => {
+            setRenaming(false);
+            onToggle();
+          }}
+        >
+          <span className="flex flex-wrap items-center gap-x-2">
+            <span className="break-anywhere min-w-0 font-semibold leading-5">{name}</span>
+            {summary.isHost && <span className="caption">Host</span>}
+          </span>
+          <span className="caption num block">{describeMoney(summary, offer !== null)}</span>
+        </button>
+        {offer ? (
+          <button
+            type="button"
+            onClick={onSendLoss}
+            disabled={sendingLoss}
+            aria-busy={sendingLoss}
+            aria-label={`Record ${formatDollars(offer.amountCents)} paid to host by ${name}`}
+            className="btn btn-sm"
+          >
+            Record {formatDollars(offer.amountCents)}
+          </button>
+        ) : summary.hasFinalCashout ? (
+          <ResultTag summary={summary} />
+        ) : summary.status === 'removed' ? (
+          <span className="badge">Left</span>
+        ) : (
+          <span className="flex flex-none gap-1.5">
+            <button
+              ref={buyInRef}
+              type="button"
+              className="btn btn-sm"
+              aria-label={`Buy in ${name}`}
+              onClick={() => onOpenEntry('buy_in')}
+            >
+              Buy in
+            </button>
+            <button
+              ref={cashOutRef}
+              type="button"
+              className="btn btn-sm"
+              aria-label={`Cash out ${name}`}
+              onClick={() => onOpenEntry('cash_out')}
+            >
+              Cash out
+            </button>
+          </span>
+        )}
+      </div>
+
+      <Reveal open={open}>
+        {renaming ? (
+          <RenameForm name={name} onRename={onRename} onClose={() => setRenaming(false)} />
+        ) : (
+          <div className="flex flex-wrap gap-2 pb-1 pt-2.5">
+            {summary.hasFinalCashout && (
+              <button type="button" className="btn btn-sm" onClick={() => onOpenEntry('buy_in')}>
+                Buy in again
+              </button>
+            )}
+            <button
+              ref={renameRef}
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setRenaming(true)}
+            >
+              Rename
+            </button>
+            {!summary.isHost && (
+              <button type="button" className="btn btn-sm" onClick={onMakeHost}>
+                Make host
+              </button>
+            )}
+            {lastEntry && (
+              <button type="button" className="btn btn-sm" onClick={() => onUndo(lastEntry.id)}>
+                Undo {describeEntry(lastEntry, playerName)}
+              </button>
+            )}
+          </div>
+        )}
+      </Reveal>
+
+      <Reveal open={entry !== null}>
+        {shown && (
+          <LiveEntryForm
+            key={shown.mode}
+            mode={shown.mode}
+            playerName={name}
+            recentAmounts={recentAmounts}
+            onClose={onCloseEntry}
+            onSubmit={({ amountCents, isFinal }) =>
+              onAddEntry({
+                playerId: summary.playerId,
+                entryType: shown.mode,
+                amountCents,
+                isFinal,
+                finalBuyInId: isFinal ? shown.finalBuyInId : undefined,
+              })
+            }
+          />
+        )}
+      </Reveal>
+    </li>
   );
 }
 
-function ActionButton({
-  label,
-  onClick,
-  disabled = false,
+function RenameForm({
+  name,
+  onRename,
+  onClose,
 }: {
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
+  name: string;
+  onRename: (name: string) => Promise<void>;
+  onClose: () => void;
 }) {
+  const [value, setValue] = useState(name);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await onRename(value);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setSaving(false);
+    }
+  };
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className="btn btn-sm min-h-[44px] px-2"
-    >
-      {label}
-    </button>
+    <form onSubmit={(event) => void submit(event)} className="grid gap-2.5 pb-1.5 pt-2.5">
+      <input
+        value={value}
+        onChange={(event) => {
+          setValue(event.target.value);
+          setError(null);
+        }}
+        className="field"
+        aria-label={`New name for ${name}`}
+        aria-invalid={error !== null}
+        autoComplete="off"
+        autoFocus
+      />
+      {error && <FormError>{error}</FormError>}
+      <div className="grid grid-cols-2 gap-2.5">
+        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>
+          Cancel
+        </button>
+        <button type="submit" className="btn" disabled={saving} aria-busy={saving}>
+          Rename
+        </button>
+      </div>
+    </form>
   );
 }
 
-function CompactActionButton({
-  label,
-  ariaLabel,
-  ariaExpanded,
-  onClick,
-  disabled = false,
-}: {
-  label: string;
-  ariaLabel: string;
-  ariaExpanded?: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-}) {
+function ResultTag({ summary }: { summary: LivePlayerSummary }) {
+  const net = summary.netCents;
+  if (summary.status === 'busted') {
+    return (
+      <span className="badge delta flex-none" data-tone="red">
+        Busted
+      </span>
+    );
+  }
+  if (net === 0) return <span className="badge delta flex-none">Even</span>;
   return (
-    <button
-      type="button"
-      aria-label={ariaLabel}
-      aria-expanded={ariaExpanded}
-      onClick={onClick}
-      disabled={disabled}
-      className="btn h-11 w-11 px-0 text-[10px] font-bold uppercase tracking-[0.06em]"
-    >
-      {label}
-    </button>
+    <span className="badge delta flex-none" data-tone={net > 0 ? 'green' : 'red'}>
+      <Triangle down={net < 0} />
+      {formatDollars(net, { signed: true })}
+    </span>
   );
 }
 
-function compactStatus(status: LivePlayerStatus): string {
-  if (status === 'cashed_out') return 'out';
-  if (status === 'removed') return 'off';
-  return status;
+/** `lost` puts the result here when a button stands where its tag would be. */
+function describeMoney(summary: LivePlayerSummary, lost: boolean): string {
+  const parts = [
+    summary.buyInCents > 0 ? `In for ${formatDollars(summary.buyInCents)}` : 'No buy-in yet',
+    lost
+      ? summary.status === 'busted'
+        ? 'busted'
+        : `lost ${formatDollars(-summary.netCents)}`
+      : summary.cashOutCents > 0
+        ? `out with ${formatDollars(summary.cashOutCents)}`
+        : '',
+    summary.priorPaymentCents > 0 ? `paid ${formatDollars(summary.priorPaymentCents)}` : '',
+    summary.priorReceivedCents > 0 ? `got ${formatDollars(summary.priorReceivedCents)}` : '',
+  ];
+  return parts.filter(Boolean).join(', ');
+}
+
+function describeEntry(entry: LiveEntry, playerName: (id: string) => string): string {
+  const amount = formatDollars(entry.amountCents);
+  if (entry.entryType === 'buy_in') return `${amount} buy-in`;
+  if (entry.entryType === 'cash_out') return `${amount} cash-out`;
+  return `${amount} paid to ${playerName(entry.toPlayerId ?? '')}`;
 }
 
 function findLastEntry(entries: ReadonlyArray<LiveEntry>, playerId: string): LiveEntry | null {

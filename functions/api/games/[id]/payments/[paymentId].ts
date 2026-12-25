@@ -36,7 +36,7 @@ export const onRequestPatch: PagesFunction<Env> = async (ctx) => {
   }
 
   const game = await loadGameRow(ctx.env.DB, gameId);
-  if (!game) return errorResponse(404, `No game with id "${gameId}".`);
+  if (!game) return errorResponse(404, 'There is no game at this link.');
 
   const updated = await setPaymentCompleted(ctx.env.DB, {
     gameId,
@@ -45,7 +45,7 @@ export const onRequestPatch: PagesFunction<Env> = async (ctx) => {
     actorLabel: readActorLabel(ctx.request),
   });
   if (!updated) {
-    return errorResponse(404, `No payment with id "${paymentId}".`);
+    return errorResponse(404, 'This payment is not in the game any more.');
   }
   // Return the full updated snapshot so the client can replace local
   // state authoritatively without an extra round-trip — closes the

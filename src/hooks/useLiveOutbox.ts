@@ -1,4 +1,5 @@
 import { ApiError } from '@/lib/apiClient';
+import { errorMessage, isConnectionError } from '@/lib/errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   sendLiveOutboxRequest,
@@ -98,7 +99,7 @@ export function useLiveOutbox(
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'rejected',
             nextRetryAt: null,
-            lastError: 'The referenced change was rejected.',
+            lastError: 'It depends on a change that was not saved.',
           });
           await reload();
           continue;
@@ -108,7 +109,7 @@ export function useLiveOutbox(
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'failed',
             nextRetryAt: null,
-            lastError: item.lastError ?? 'Sync paused after repeated failures.',
+            lastError: item.lastError ?? 'It was tried several times.',
           });
           await reload();
           break;
@@ -150,7 +151,7 @@ export function useLiveOutbox(
           const exhausted = !rejected && !terminal && nextAttempts >= MAX_OUTBOX_ATTEMPTS;
           const failed = terminal || exhausted;
           if (rejected) rejectDependencies(ids, item);
-          const message = err instanceof Error ? err.message : 'Sync failed.';
+          const message = errorMessage(err, 'It could not be saved.');
           const nextStatus: LiveOutboxStatus = rejected
             ? 'rejected'
             : failed
@@ -163,7 +164,9 @@ export function useLiveOutbox(
             lastError: message,
           });
           setLastError(message);
-          const suppressToast = opts?.background === true && item.lastError === message;
+          // A lost connection is no news: the change waits here and the page shows that.
+          const suppressToast =
+            isConnectionError(err) || (opts?.background === true && item.lastError === message);
           if (!suppressToast) {
             optionsRef.current.onError?.(message);
           }
@@ -182,7 +185,7 @@ export function useLiveOutbox(
     async (request: LiveOutboxRequest) => {
       if (isFinalCashout(request) && request.body.finalBuyInId === undefined) {
         const snapshot = optionsRef.current.snapshot;
-        if (!snapshot) throw new Error('Load the table before recording a final cashout.');
+        if (!snapshot) throw new Error('Wait until the table has loaded, then cash out.');
         const projected = projectPending(snapshot, await listLiveOutboxItems(gameId));
         const finalBuyInId = latestBuyInId(projected.entries, request.body.playerId);
         request = { ...request };

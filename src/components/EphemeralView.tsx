@@ -1,14 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Amount } from './Amount';
-import { EmptyState } from './EmptyState';
-import { LoadingView } from './LoadingView';
-import { ErrorView } from './ErrorView';
-import { MobileTabs, type EphemeralTabKey } from './MobileTabs';
-import { EphemeralDesktopPanels, EphemeralMobilePanels } from './EphemeralGamePanels';
-import { LedgerBalancingSelector } from './LedgerBalancingSelector';
-import type { TickerItem } from './Masthead';
-import type { ConfirmFn } from '@/hooks/useConfirmDialog';
-import { useLedger } from '@/hooks/useLedger';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLedger, type LedgerProblem } from '@/hooks/useLedger';
+import { useSlow } from '@/hooks/useSlow';
+import type { PushToast } from '@/hooks/useToast';
+import {
+  buildCanonicalMap,
+  canonicalOf,
+  collapseIsolations,
+  collapseRows,
+  countPeople,
+  type AliasRule,
+} from '@/lib/aliases';
+import { createFinalizedGame } from '@/lib/apiClient';
+import { parseLedgerCsv } from '@/lib/csv';
+import { formatDay } from '@/lib/dates';
+import { errorMessage } from '@/lib/errors';
+import { readHashFromLocation, writeHashToLocation } from '@/lib/hashState';
+import { newId } from '@/lib/id';
+import { DEFAULT_LEDGER_BALANCING } from '@/lib/ledgerBalancing';
+import { createLiveGameRemote } from '@/lib/liveApiClient';
+import { count } from '@/lib/money';
+import {
+  buildLedgerRecentGameEntry,
+  getRecentGamesStorage,
+  markRecentGameMissing,
+  upsertRecentGame,
+} from '@/lib/recentGames';
+import { gamePath, liveGamePath, navigate } from '@/lib/routing';
 import {
   canonicalPayments,
   collapsePaymentPreferences,
@@ -16,86 +33,93 @@ import {
   prepareImportedLedger,
   roundAdjustmentAmountsToDollars,
 } from '@/lib/settle';
-import { parseLedgerCsv } from '@/lib/csv';
-import { readHashFromLocation, writeHashToLocation } from '@/lib/hashState';
-import { formatDollars } from '@/lib/money';
-import { DEFAULT_LEDGER_BALANCING, formatImbalanceConfirmation } from '@/lib/ledgerBalancing';
-import { DEFAULT_PAYMENT_NOTE } from '@/lib/paymentLinks';
-import { createFinalizedGame } from '@/lib/apiClient';
-import { errorMessage as getErrorMessage } from '@/lib/errors';
-import { createLiveGameRemote } from '@/lib/liveApiClient';
-import { gamePath, liveGamePath, navigate } from '@/lib/routing';
-import { type AliasRule, buildCanonicalMap, canonicalize, canonicalOf, collapseIsolations } from '@/lib/aliases';
-import {
-  buildLedgerRecentGameEntry,
-  getRecentGamesStorage,
-  markRecentGameMissing,
-  upsertRecentGame,
-} from '@/lib/recentGames';
 import type {
   Adjustment,
   IsolationRule,
-  LedgerUnit,
   LedgerBalancing,
+  LedgerUnit,
+  ParsedLedger,
   PaymentPreference,
   PaymentRail,
-  ParsedLedger,
+  PersistedGameSnapshot,
 } from '@/lib/types';
+import { AlreadyPaidPanel } from './AlreadyPaidPanel';
+import { Amount } from './Amount';
+import { DifferenceCard } from './DifferenceCard';
+import { Hero } from './Hero';
+import { Page } from './Page';
+import { PaymentsPanel } from './PaymentsPanel';
+import { PlayerSheet } from './PlayerSheet';
+import { ResultsPanel, type MergedPlayer } from './ResultsPanel';
+import { ShareSheet } from './ShareSheet';
+import { SkeletonPage } from './SkeletonPage';
+import { StartPage } from './StartPage';
+import { StatusCard } from './StatusCard';
+import { UnitLine, UnitQuestion } from './UnitSwitch';
 
 interface EphemeralViewProps {
-  onTickerChange: (ticker: TickerItem[] | undefined) => void;
   /**
-   * Imperatively register a reset handler so the parent's "new game" button
-   * in the masthead can clear our state. We pass our `reset` up via a ref.
+   * Imperatively register a reset handler so the masthead can clear our
+   * state. We pass our `reset` up via a ref.
    */
-  registerReset?: (reset: () => void) => void;
-  pushToast: (message: string, variant?: 'success' | 'error' | 'info') => void;
-  confirm: ConfirmFn;
+  registerReset: (reset: () => void) => void;
+  /** Whether there is a result on screen that "New game" would leave. */
+  onResultChange: (hasResult: boolean) => void;
+  /** Takes the created game along to its page. */
+  onShared: (game: PersistedGameSnapshot) => void;
+  pushToast: PushToast;
 }
 
-export function EphemeralView({
-  onTickerChange,
-  registerReset,
-  pushToast,
-  confirm,
-}: EphemeralViewProps) {
-  const { state: ledgerState, fetchGame, reset: resetLedger } = useLedger();
+const PROBLEMS: Record<LedgerProblem | 'unreadable', { title: string; body: string }> = {
+  missing: { title: 'We can’t find that game', body: 'Check the link.' },
+  unanswered: {
+    title: 'PokerNow is not answering',
+    body: 'Try again in a minute. If it stays like this, check the link.',
+  },
+  offline: { title: 'You are offline', body: 'Check your connection and try again.' },
+  disconnected: { title: 'The connection failed', body: 'Check your connection and try again.' },
+  unreadable: {
+    title: 'PokerNow sent something we can’t read',
+    body: 'Try again in a minute, or use another link.',
+  },
+};
 
-  const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
-  const [isolations, setIsolations] = useState<IsolationRule[]>([]);
-  const [aliases, setAliases] = useState<AliasRule[]>([]);
-  const [paymentPreferences, setPaymentPreferences] = useState<PaymentPreference[]>([]);
-  const [unitOverride, setUnitOverride] = useState<LedgerUnit | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<EphemeralTabKey>('ledger');
+export function EphemeralView({
+  registerReset,
+  onResultChange,
+  onShared,
+  pushToast,
+}: EphemeralViewProps) {
+  const [initial] = useState(readHashFromLocation);
+  const { state: ledger, fetchGame, reset: resetLedger } = useLedger(initial.gameId);
+
+  const [adjustments, setAdjustments] = useState<Adjustment[]>(initial.adjustments);
+  const [isolations, setIsolations] = useState<IsolationRule[]>(initial.isolations);
+  const [aliases, setAliases] = useState<AliasRule[]>(initial.aliases);
+  const [paymentPreferences, setPaymentPreferences] = useState<PaymentPreference[]>(
+    initial.paymentPreferences
+  );
+  const [unitOverride, setUnitOverride] = useState<LedgerUnit | null>(initial.unitOverride);
+  const [roundToDollars, setRoundToDollars] = useState(initial.roundToDollars !== false);
+  const [ledgerBalancing, setLedgerBalancing] = useState<LedgerBalancing>(
+    initial.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING
+  );
+
+  /** What is in the link field; it stays there while a game loads and when it fails. */
+  const [link, setLink] = useState('');
+  const [openedFrom, setOpenedFrom] = useState<'address' | 'start' | 'retry'>('address');
   const [highlightedPlayerId, setHighlightedPlayerId] = useState<string | null>(null);
-  const [finalizing, setFinalizing] = useState(false);
+  const [playerSheet, setPlayerSheet] = useState({ open: false, playerId: '' });
+  /** `null` while the sheet asks, then the answer it closes with. */
+  const [sharing, setSharing] = useState<{ answer: boolean | null } | null>(null);
+  const [creating, setCreating] = useState(false);
   const [note, setNote] = useState('');
   const [startingLive, setStartingLive] = useState(false);
-  const [roundToDollars, setRoundToDollars] = useState(true);
-  const [ledgerBalancing, setLedgerBalancing] = useState<LedgerBalancing>(DEFAULT_LEDGER_BALANCING);
-
-  const hydratedRef = useRef(false);
-  useEffect(() => {
-    if (hydratedRef.current) return;
-    hydratedRef.current = true;
-    const initial = readHashFromLocation();
-    setRoundToDollars(initial.roundToDollars !== false);
-    setLedgerBalancing(initial.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING);
-    if (initial.adjustments.length > 0) setAdjustments(initial.adjustments);
-    if (initial.isolations.length > 0) setIsolations(initial.isolations);
-    if (initial.aliases.length > 0) setAliases(initial.aliases);
-    if (initial.paymentPreferences.length > 0) {
-      setPaymentPreferences(initial.paymentPreferences);
-    }
-    if (initial.unitOverride !== null) setUnitOverride(initial.unitOverride);
-    if (initial.gameId) fetchGame(initial.gameId);
-  }, [fetchGame]);
+  const slow = useSlow(ledger.status === 'loading');
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
     writeHashToLocation({
-      gameId: ledgerState.gameId,
+      gameId: ledger.gameId,
       adjustments,
       isolations,
       aliases,
@@ -104,32 +128,39 @@ export function EphemeralView({
       roundToDollars,
       ledgerBalancing,
     });
-  }, [ledgerState.gameId, adjustments, isolations, aliases, paymentPreferences, unitOverride, roundToDollars, ledgerBalancing]);
+  }, [
+    ledger.gameId,
+    adjustments,
+    isolations,
+    aliases,
+    paymentPreferences,
+    unitOverride,
+    roundToDollars,
+    ledgerBalancing,
+  ]);
 
   const parsedLedger: ParsedLedger | null = useMemo(() => {
-    if (!ledgerState.csv) return null;
-    const effectiveHint = unitOverride ?? ledgerState.headerUnit;
+    if (ledger.status !== 'success') return null;
+    const unit = unitOverride ?? ledger.headerUnit;
     try {
-      return parseLedgerCsv(
-        ledgerState.csv,
-        effectiveHint ? { unit: effectiveHint } : {}
-      );
-    } catch (err) {
-      const message = getErrorMessage(err, 'Unknown parse error');
-      queueMicrotask(() => setParseError(message));
+      return parseLedgerCsv(ledger.csv, unit ? { unit } : {});
+    } catch {
       return null;
     }
-  }, [ledgerState.csv, ledgerState.headerUnit, unitOverride]);
+  }, [ledger, unitOverride]);
+
+  const problem =
+    ledger.status === 'error'
+      ? ledger.problem
+      : ledger.status === 'success' && !parsedLedger
+        ? 'unreadable'
+        : null;
 
   useEffect(() => {
-    if (ledgerState.status !== 'success') setParseError(null);
-  }, [ledgerState.status]);
-
-  useEffect(() => {
-    if (ledgerState.errorStatus === 404 && ledgerState.gameId) {
-      markRecentGameMissing(getRecentGamesStorage(), 'ledger', ledgerState.gameId);
+    if (problem === 'missing' && ledger.gameId) {
+      markRecentGameMissing(getRecentGamesStorage(), 'ledger', ledger.gameId);
     }
-  }, [ledgerState.errorStatus, ledgerState.gameId]);
+  }, [problem, ledger.gameId]);
 
   useEffect(() => {
     if (!parsedLedger) return;
@@ -160,58 +191,26 @@ export function EphemeralView({
   }, [parsedLedger]);
 
   useEffect(() => {
-    if (ledgerState.status !== 'success' || !ledgerState.gameId || !parsedLedger) return;
+    if (!ledger.gameId || !parsedLedger) return;
     upsertRecentGame(
       getRecentGamesStorage(),
-      buildLedgerRecentGameEntry({
-        gameId: ledgerState.gameId,
-        ledger: parsedLedger,
-      })
+      buildLedgerRecentGameEntry({ gameId: ledger.gameId, ledger: parsedLedger })
     );
-  }, [ledgerState.gameId, ledgerState.status, parsedLedger]);
+  }, [ledger.gameId, parsedLedger]);
+
+  useEffect(() => {
+    onResultChange(parsedLedger !== null);
+    return () => onResultChange(false);
+  }, [onResultChange, parsedLedger]);
 
   const canonical = useMemo(() => buildCanonicalMap(aliases), [aliases]);
   const balancedLedger = useMemo(
     () => prepareImportedLedger(parsedLedger?.rows ?? [], canonical, ledgerBalancing, roundToDollars),
     [parsedLedger, canonical, ledgerBalancing, roundToDollars]
   );
-  const preferences = collapsePaymentPreferences(paymentPreferences, canonical);
   const { rules } = collapseIsolations(isolations, canonical);
 
-  const changePreference = (playerId: string, rail: PaymentRail | null) => {
-    setPaymentPreferences((current) => {
-      const rest = current.filter((p) => canonicalOf(p.playerId, canonical) !== playerId);
-      return rail ? [...rest, { playerId, rail }] : rest;
-    });
-  };
-  const changeIsolation = (playerId: string, counterpartId: string | null) => {
-    setIsolations((current) => {
-      const rest = current.filter((r) => canonicalOf(r.playerId, canonical) !== playerId);
-      return counterpartId ? [...rest, { playerId, counterpartId }] : rest;
-    });
-  };
-
   const { balances, plan } = useMemo(() => {
-    if (!parsedLedger) {
-      return {
-        balances: [],
-        plan: {
-          txns: [],
-          isFullyBalanced: true,
-          residueCents: 0,
-          cyclePlayerIds: [],
-          appliedIsolations: [],
-          algorithm: 'optimal' as const,
-          subsetCount: 0,
-          paymentPreferenceStatus: {
-            applied: false,
-            reason: 'none' as const,
-            venmoPlayerIds: [],
-            zellePlayerIds: [],
-          },
-        },
-      };
-    }
     const computed = computePlan(
       balancedLedger.rows,
       roundToDollars ? roundAdjustmentAmountsToDollars(adjustments) : adjustments,
@@ -229,177 +228,60 @@ export function EphemeralView({
         originalNetCents: rawNetById.get(balance.playerId) ?? balance.originalNetCents,
       })),
     };
-  }, [parsedLedger, balancedLedger, adjustments, isolations, aliases, paymentPreferences, roundToDollars]);
+  }, [balancedLedger, adjustments, isolations, aliases, paymentPreferences, roundToDollars]);
+
+  const clearAdjustments = useCallback(() => {
+    setAdjustments([]);
+    setIsolations([]);
+    setAliases([]);
+    setPaymentPreferences([]);
+    setUnitOverride(null);
+    setLedgerBalancing(DEFAULT_LEDGER_BALANCING);
+  }, []);
+
+  const openGame = (gameId: string) => {
+    clearAdjustments();
+    setOpenedFrom('start');
+    void fetchGame(gameId);
+  };
+
+  /** Back to the start page, with the link still in its field. */
+  const backToStart = useCallback(() => {
+    resetLedger();
+    clearAdjustments();
+    setNote('');
+  }, [clearAdjustments, resetLedger]);
+
+  const reset = useCallback(() => {
+    backToStart();
+    setLink('');
+  }, [backToStart]);
 
   useEffect(() => {
-    if (!parsedLedger) {
-      onTickerChange(undefined);
-      return;
-    }
-    const totalMoved = plan.txns.reduce((acc, t) => acc + t.amountCents, 0);
-    const biggestWinner = balances.reduce<typeof balances[number] | null>(
-      (best, b) =>
-        b.effectiveNetCents > 0 &&
-        (!best || b.effectiveNetCents > best.effectiveNetCents)
-          ? b
-          : best,
-      null
-    );
-    const ticker: TickerItem[] = [
-      { label: 'players', value: String(parsedLedger.rows.length) },
-      { label: 'payments', value: String(plan.txns.length), tone: 'accent' },
-      { label: 'total', value: formatDollars(totalMoved) },
-      ...(biggestWinner
-        ? ([
-            {
-              label: 'top',
-              value: `${biggestWinner.nickname} ${formatDollars(biggestWinner.effectiveNetCents)}`,
-              tone: 'gain',
-            },
-          ] satisfies TickerItem[])
-        : []),
-    ];
-    onTickerChange(ticker);
-  }, [parsedLedger, balances, plan, onTickerChange]);
+    registerReset(reset);
+  }, [registerReset, reset]);
 
-  const handleAddAdjustment = useCallback((adj: Adjustment) => {
-    setAdjustments((current) => [...current, adj]);
-  }, []);
-
-  const handleRemoveAdjustment = useCallback((id: string) => {
-    setAdjustments((current) => current.filter((a) => a.id !== id));
-  }, []);
-
-  const handleAnalyze = useCallback(
-    (id: string) => {
-      setAdjustments([]);
-      setIsolations([]);
-      setAliases([]);
-      setPaymentPreferences([]);
-      setUnitOverride(null);
-      setLedgerBalancing(DEFAULT_LEDGER_BALANCING);
-      setParseError(null);
-      fetchGame(id);
-    },
-    [fetchGame]
-  );
-
-  const handleStartLiveGame = useCallback(async () => {
+  const startLiveTable = async () => {
     setStartingLive(true);
     try {
       const { game } = await createLiveGameRemote({});
       navigate(liveGamePath(game.game.id));
     } catch (err) {
-      pushToast(getErrorMessage(err, 'Could not start live game.'), 'error');
+      pushToast(`The table was not started. ${errorMessage(err)}`, 'error');
       setStartingLive(false);
     }
-  }, [pushToast]);
+  };
 
-  const handleAddAlias = useCallback(
-    async (input: AliasRule) => {
-      if (input.playerId === input.aliasToPlayerId) {
-        pushToast('A player cannot be aliased to themselves.', 'error');
-        return;
-      }
-      setAliases((current) => {
-        const proposed = new Map<string, string>();
-        for (const a of current) {
-          if (a.playerId !== input.playerId) {
-            proposed.set(a.playerId, a.aliasToPlayerId);
-          }
-        }
-        proposed.set(input.playerId, input.aliasToPlayerId);
-        const canonicalTarget = canonicalize(input.aliasToPlayerId, proposed);
-        if (canonicalTarget === null) {
-          pushToast('Refusing alias: would form a cycle.', 'error');
-          return current;
-        }
-        if (canonicalTarget === input.playerId) {
-          pushToast(
-            `Refusing alias: target collapses back to ${input.playerId}.`,
-            'error'
-          );
-          return current;
-        }
-        const next = current.filter((a) => a.playerId !== input.playerId);
-        next.push({
-          playerId: input.playerId,
-          aliasToPlayerId: canonicalTarget,
-        });
-        return next;
-      });
-    },
-    [pushToast]
-  );
-
-  const handleRemoveAlias = useCallback(async (playerId: string) => {
-    setAliases((current) => current.filter((a) => a.playerId !== playerId));
-  }, []);
-
-  const handleFinalize = useCallback(async () => {
-    if (!parsedLedger || !ledgerState.gameId) {
-      pushToast('nothing to finalize yet', 'error');
-      return;
-    }
-    if (plan.cyclePlayerIds.length > 0) {
-      pushToast('break the isolation cycle first', 'error');
-      return;
-    }
-    if (balancedLedger.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0) {
-      pushToast('Choose a balancing method with eligible players first.', 'error');
-      return;
-    }
-    const trimmedNote = note.trim();
-    const finalizeNote = trimmedNote.length > 0 ? trimmedNote : DEFAULT_PAYMENT_NOTE;
-    const finalizeTotal = plan.txns.reduce((acc, txn) => acc + txn.amountCents, 0);
-    const confirmed = await confirm({
-      title: 'Finalize this settlement?',
-      confirmLabel: 'finalize',
-      body: (
-        <div className="space-y-3">
-          {balancedLedger.proportionalAdjustments.length > 0 && (
-            <div>
-              <p>{formatImbalanceConfirmation(parsedLedger.rows.reduce((sum, row) => sum + row.netCents, 0), balancedLedger.balancing, balancedLedger.merged)}</p>
-              {balancedLedger.proportionalAdjustments.map((adjustment) => (
-                <p key={adjustment.playerId}>
-                  {parsedLedger.rows.find((row) => row.playerId === adjustment.playerId)?.nickname}: {formatDollars(adjustment.amountCents, { signed: true })}
-                </p>
-              ))}
-            </div>
-          )}
-          <p>
-            The settlement plan will lock and a shareable link will be minted. The group can still
-            mark payments complete after finalization.
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-[6px] border border-line bg-fill-1 p-3">
-              <p className="ticker-label mb-1">payments</p>
-              <p className="num text-fg font-bold text-[15px]">{plan.txns.length}</p>
-            </div>
-            <div className="rounded-[6px] border border-line bg-fill-1 p-3">
-              <p className="ticker-label mb-1">total moved</p>
-              <p className="text-fg font-bold text-[15px]">
-                <Amount cents={finalizeTotal} />
-              </p>
-            </div>
-          </div>
-          <p>
-            Venmo note: <span className="font-mono text-fg">{finalizeNote}</span>
-          </p>
-        </div>
-      ),
-    });
-    if (!confirmed) return;
-    setFinalizing(true);
+  const createLink = async () => {
+    if (!parsedLedger || !ledger.gameId || creating) return;
+    setCreating(true);
     try {
       const game = await createFinalizedGame({
         unitOverride: parsedLedger.unit,
         confirmedPayments: canonicalPayments(plan.txns),
         unitProvenance: unitOverride ? 'user' : parsedLedger.unitWasInferred ? 'heuristic' : 'header',
         pokernowUrl:
-          ledgerState.gameId === 'demo'
-            ? 'demo'
-            : `https://www.pokernow.club/games/${ledgerState.gameId}`,
+          ledger.gameId === 'demo' ? 'demo' : `https://www.pokernow.club/games/${ledger.gameId}`,
         adjustments: adjustments.map((a) => ({
           fromPlayerId: a.fromId,
           toPlayerId: a.toId,
@@ -416,139 +298,249 @@ export function EphemeralView({
         paymentPreferences,
         roundToDollars,
         ledgerBalancing,
-        note: trimmedNote.length > 0 ? trimmedNote : null,
+        note: note.trim() || null,
       });
+      onShared(game);
       navigate(gamePath(game.game.id));
     } catch (err) {
-      pushToast(getErrorMessage(err, 'Could not finalize game.'), 'error');
-      setFinalizing(false);
+      pushToast(`No link was made. ${errorMessage(err)}`, 'error');
+      setCreating(false);
     }
-  }, [adjustments, aliases, balancedLedger, confirm, isolations, ledgerState.gameId, note, parsedLedger, paymentPreferences, plan.cyclePlayerIds.length, plan.txns, pushToast, roundToDollars, ledgerBalancing, unitOverride]);
+  };
 
-  const reset = useCallback(() => {
-    resetLedger();
-    setAdjustments([]);
-    setIsolations([]);
-    setAliases([]);
-    setPaymentPreferences([]);
-    setUnitOverride(null);
-    setLedgerBalancing(DEFAULT_LEDGER_BALANCING);
-    setParseError(null);
-    setNote('');
-    setStartingLive(false);
-    writeHashToLocation({
-      gameId: null,
-      adjustments: [],
-      isolations: [],
-      aliases: [],
-      paymentPreferences: [],
-      unitOverride: null,
-    });
-  }, [resetLedger]);
-
-  useEffect(() => {
-    registerReset?.(reset);
-  }, [registerReset, reset]);
-
-  const viewErrorMessage =
-    parseError ??
-    (ledgerState.status === 'error' ? ledgerState.error ?? 'unknown error' : null);
-
-  if (ledgerState.status === 'idle') {
+  if (ledger.status === 'idle' || (ledger.status === 'loading' && openedFrom === 'start' && !slow)) {
     return (
-      <EmptyState
-        onAnalyze={handleAnalyze}
-        onStartLiveGame={handleStartLiveGame}
+      <StartPage
+        link={link}
+        onLinkChange={setLink}
+        onOpenGame={openGame}
+        loading={ledger.status === 'loading'}
+        onStartLiveTable={() => void startLiveTable()}
         startingLive={startingLive}
       />
     );
   }
-  if (ledgerState.status === 'loading') {
-    return <LoadingView gameId={ledgerState.gameId ?? '...'} onCancel={reset} />;
-  }
-  if (ledgerState.status === 'error' || (parsedLedger === null && parseError)) {
+  if (ledger.status === 'loading') {
     return (
-      <ErrorView
-        message={viewErrorMessage ?? 'unknown error'}
-        gameId={ledgerState.gameId}
-        onRetry={() => ledgerState.gameId && fetchGame(ledgerState.gameId)}
-        onReset={reset}
+      <SkeletonPage
+        label="Loading the game"
+        late={openedFrom === 'address'}
+        onCancel={backToStart}
       />
     );
   }
-  if (!parsedLedger) return null;
+  if (problem || !parsedLedger) {
+    const { title, body } = PROBLEMS[problem ?? 'unreadable'];
+    // A game that does not exist will not be there on a second try either.
+    const main = problem === 'missing' ? 'link' : 'retry';
+    const actions = [
+      { key: 'link', label: 'Use another link', act: backToStart },
+      {
+        key: 'retry',
+        label: 'Try again',
+        act: () => {
+          if (!ledger.gameId) return;
+          setOpenedFrom('retry');
+          void fetchGame(ledger.gameId);
+        },
+      },
+    ].sort((a, b) => Number(a.key === main) - Number(b.key === main));
+    return (
+      <StatusCard title={title} body={body}>
+        {actions.map(({ key, label, act }) => (
+          <button
+            key={key}
+            type="button"
+            className={key === main ? 'btn btn-primary' : 'btn'}
+            onClick={act}
+          >
+            {label}
+          </button>
+        ))}
+      </StatusCard>
+    );
+  }
+
+  const reportedUnit = ledger.status === 'success' ? ledger.headerUnit : null;
+  const totalCents = plan.txns.reduce((sum, txn) => sum + txn.amountCents, 0);
+  const nameById = new Map(parsedLedger.rows.map((row) => [row.playerId, row.nickname]));
+  const name = (id: string) => nameById.get(id) ?? id;
+  const railByPlayer = new Map(
+    collapsePaymentPreferences(paymentPreferences, canonical).map((p) => [p.playerId, p.rail])
+  );
+  const counterpartByPlayer = new Map(rules.map((rule) => [rule.playerId, rule.counterpartId]));
+  const merged: MergedPlayer[] = parsedLedger.rows
+    .filter((row) => canonical.has(row.playerId))
+    .map((row) => ({
+      playerId: row.playerId,
+      nickname: row.nickname,
+      into: name(canonicalOf(row.playerId, canonical)),
+    }));
+  const tagsByPlayer = new Map(
+    balances.map(({ playerId }) => {
+      const rail = railByPlayer.get(playerId);
+      const counterpart = counterpartByPlayer.get(playerId);
+      return [
+        playerId,
+        [
+          ...(rail ? [rail === 'venmo' ? 'Only Venmo' : 'Only Zelle'] : []),
+          ...(counterpart ? [`Settles only with ${name(counterpart)}`] : []),
+        ],
+      ];
+    })
+  );
+
+  const contradicts = plan.cyclePlayerIds.length > 0;
+  const unresolved = balancedLedger.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0;
+  const blocked = contradicts || unresolved;
+  const payers = countPeople(plan.txns.flatMap((txn) => [txn.fromId, txn.toId]), canonical);
+
+  const setSamePerson = (playerId: string, into: string | null) => {
+    setAliases((current) => [
+      ...current.filter((alias) => alias.playerId !== playerId),
+      ...(into ? [{ playerId, aliasToPlayerId: into }] : []),
+    ]);
+  };
+  const setRail = (playerId: string, rail: PaymentRail | null) => {
+    setPaymentPreferences((current) => [
+      ...current.filter((p) => canonicalOf(p.playerId, canonical) !== playerId),
+      ...(rail ? [{ playerId, rail }] : []),
+    ]);
+  };
+  const setCounterpart = (playerId: string, counterpartId: string | null) => {
+    setIsolations((current) => [
+      ...current.filter((r) => canonicalOf(r.playerId, canonical) !== playerId),
+      ...(counterpartId ? [{ playerId, counterpartId }] : []),
+    ]);
+  };
+  const changeUnit = (unit: LedgerUnit) => setUnitOverride(unit === reportedUnit ? null : unit);
+  const openPlayer = (playerId: string) => setPlayerSheet({ open: true, playerId });
 
   return (
-    <>
-      <MobileTabs
-        mode="ephemeral"
-        active={activeTab}
-        onChange={setActiveTab}
-        playerCount={balances.length}
+    <Page
+      aside={
+        <Hero
+          label={parsedLedger.startedAt ? formatDay(parsedLedger.startedAt.getTime()) : undefined}
+          long={blocked}
+          title={
+            blocked
+              ? 'Can’t settle yet'
+              : plan.txns.length === 0
+                ? 'All even'
+                : count(plan.txns.length, 'payment')
+          }
+          sub={
+            contradicts ? (
+              'Two rules contradict each other.'
+            ) : unresolved ? (
+              'Choose who takes the difference.'
+            ) : plan.txns.length === 0 ? (
+              'Nobody owes anything.'
+            ) : (
+              <>
+                <Amount cents={totalCents} /> changes hands between{' '}
+                {count(payers, 'player')}
+              </>
+            )
+          }
+        >
+          {(blocked || plan.txns.length > 0) && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={blocked || creating}
+              aria-busy={creating}
+              onClick={() => setSharing({ answer: null })}
+            >
+              {creating ? 'Making the link…' : 'Get the shared link'}
+            </button>
+          )}
+        </Hero>
+      }
+    >
+      <DifferenceCard
+        rows={balancedLedger.merged}
+        settled={collapseRows(balancedLedger.rows, canonical)}
+        value={balancedLedger.balancing}
+        onChange={setLedgerBalancing}
+        disabled={creating}
+      />
+      <PaymentsPanel
+        plan={plan}
+        balances={balances}
+        rounding={{ enabled: roundToDollars, onChange: setRoundToDollars }}
+        onFixRule={openPlayer}
+        note={blocked ? 'These payments will still change.' : undefined}
+        onHighlight={setHighlightedPlayerId}
+      />
+      <ResultsPanel
+        rows={balancedLedger.rows}
+        balances={balances}
+        tagsByPlayer={tagsByPlayer}
+        merged={merged}
+        onOpenPlayer={openPlayer}
+        highlightedPlayerId={highlightedPlayerId}
+        onHighlight={setHighlightedPlayerId}
+        above={
+          parsedLedger.unitWasInferred && (
+            <UnitQuestion unit={parsedLedger.unit} onChange={changeUnit} />
+          )
+        }
+        below={
+          !parsedLedger.unitWasInferred && (
+            <UnitLine
+              unit={parsedLedger.unit}
+              chosen={unitOverride !== null}
+              onChange={changeUnit}
+            />
+          )
+        }
+      />
+      <AlreadyPaidPanel
+        players={balances}
+        payments={adjustments.map((adjustment) => ({
+          id: adjustment.id,
+          fromName: name(adjustment.fromId),
+          toName: name(adjustment.toId),
+          amountCents: adjustment.amountCents,
+          onUndo: () =>
+            setAdjustments((current) => current.filter((a) => a.id !== adjustment.id)),
+        }))}
+        onAdd={(payment) =>
+          setAdjustments((current) => [...current, { id: newId('adj-'), ...payment }])
+        }
       />
 
-      <main className="mx-auto max-w-6xl px-4 sm:px-6 py-6 sm:py-8 pb-24">
-        {parsedLedger.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0 && (
-          <div className="mb-5">
-            <LedgerBalancingSelector
-              rows={balancedLedger.merged}
-              value={balancedLedger.balancing}
-              onChange={setLedgerBalancing}
-              disabled={finalizing}
-            />
-          </div>
-        )}
-        <EphemeralDesktopPanels
-          parsedLedger={{ ...parsedLedger, rows: balancedLedger.rows }}
-          balances={balances}
-          plan={plan}
-          unitOverride={unitOverride}
-          onUnitChange={setUnitOverride}
-          highlightedPlayerId={highlightedPlayerId}
-          onHighlight={setHighlightedPlayerId}
-          aliases={aliases}
-          onAddAlias={handleAddAlias}
-          onRemoveAlias={handleRemoveAlias}
-          adjustments={adjustments}
-          onAddAdjustment={handleAddAdjustment}
-          onRemoveAdjustment={handleRemoveAdjustment}
-          paymentPreferences={preferences}
-          onPaymentPreferencesChange={changePreference}
-          isolations={rules}
-          onIsolationsChange={changeIsolation}
+      <PlayerSheet
+        open={playerSheet.open}
+        player={{ playerId: playerSheet.playerId, nickname: name(playerSheet.playerId) }}
+        others={balances}
+        samePersonAs={canonical.get(playerSheet.playerId) ?? null}
+        paysWith={railByPlayer.get(playerSheet.playerId) ?? null}
+        settlesOnlyWith={counterpartByPlayer.get(playerSheet.playerId) ?? null}
+        onSamePersonAs={(into) => setSamePerson(playerSheet.playerId, into)}
+        onPaysWith={(rail) => setRail(playerSheet.playerId, rail)}
+        onSettlesOnlyWith={(id) => setCounterpart(playerSheet.playerId, id)}
+        onClose={() => setPlayerSheet((current) => ({ ...current, open: false }))}
+      />
+      {sharing && (
+        <ShareSheet
+          open={sharing.answer === null}
+          paymentCount={plan.txns.length}
+          totalCents={totalCents}
+          rows={balancedLedger.merged}
+          balancing={balancedLedger.balancing}
           note={note}
           onNoteChange={setNote}
-          onFinalize={handleFinalize}
-          finalizing={finalizing}
-          rounding={{ enabled: roundToDollars, onChange: setRoundToDollars }}
+          onAnswer={(answer) =>
+            setSharing((current) => (current?.answer === null ? { answer } : current))
+          }
+          onClosed={() => {
+            setSharing(null);
+            if (sharing.answer) void createLink();
+          }}
         />
-
-        <EphemeralMobilePanels
-          activeTab={activeTab}
-          parsedLedger={{ ...parsedLedger, rows: balancedLedger.rows }}
-          balances={balances}
-          plan={plan}
-          unitOverride={unitOverride}
-          onUnitChange={setUnitOverride}
-          highlightedPlayerId={highlightedPlayerId}
-          onHighlight={setHighlightedPlayerId}
-          aliases={aliases}
-          onAddAlias={handleAddAlias}
-          onRemoveAlias={handleRemoveAlias}
-          adjustments={adjustments}
-          onAddAdjustment={handleAddAdjustment}
-          onRemoveAdjustment={handleRemoveAdjustment}
-          paymentPreferences={preferences}
-          onPaymentPreferencesChange={changePreference}
-          isolations={rules}
-          onIsolationsChange={changeIsolation}
-          note={note}
-          onNoteChange={setNote}
-          onFinalize={handleFinalize}
-          finalizing={finalizing}
-          rounding={{ enabled: roundToDollars, onChange: setRoundToDollars }}
-        />
-      </main>
-    </>
+      )}
+    </Page>
   );
 }
