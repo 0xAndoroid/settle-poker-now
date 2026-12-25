@@ -76,7 +76,7 @@
     --d-slow: 760ms;
     --stagger: 45ms;
 
-    --masthead: 52px;
+    --masthead: max(52px, 3.25rem);
     --gutter-l: max(16px, env(safe-area-inset-left));
     --gutter-r: max(16px, env(safe-area-inset-right));
   }
@@ -254,10 +254,12 @@
   }
   .masthead > .shell {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    height: var(--masthead);
+    gap: 4px 12px;
+    min-height: var(--masthead);
+    padding-block: 4px;
   }
 
   /* Cards leave under the pinned bars softly instead of being cut. */
@@ -391,7 +393,7 @@
 
   .display {
     font-family: var(--round);
-    font-size: clamp(2.5rem, 15cqi, 3.5rem);
+    font-size: clamp(min(2.5rem, 40px), 15cqi, 3.5rem);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.03em;
@@ -400,7 +402,7 @@
     overflow-wrap: anywhere;
   }
   .display[data-long='true'] {
-    font-size: clamp(1.875rem, 12.4cqi, 2.75rem);
+    font-size: clamp(min(1.875rem, 30px), 12.4cqi, 2.75rem);
   }
   .display small {
     font-size: 0.5em;
@@ -451,11 +453,16 @@
     position: absolute;
     inset: 0 12px auto;
     height: 1px;
-    background: var(--row-line);
+    background-image: linear-gradient(var(--row-line) var(--row-line-w, 1px), transparent 0);
   }
   @media (min-resolution: 2dppx) {
-    .row + .row::before {
-      height: 0.5px;
+    :root {
+      --row-line-w: 0.5px;
+    }
+  }
+  @media (min-resolution: 3dppx) {
+    :root {
+      --row-line-w: calc(1px / 3);
     }
   }
   .row[data-lit='true'] {
@@ -501,8 +508,9 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 44px;
-    padding: 0 18px;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 8px 18px;
     border-radius: var(--r-full);
     background: var(--track);
     color: var(--text);
@@ -510,7 +518,8 @@
     font-weight: 600;
     /* Whole pixels, or the label sits above the middle. */
     line-height: 1.25rem;
-    white-space: nowrap;
+    text-align: center;
+    white-space: normal;
     cursor: pointer;
     transition:
       transform var(--d-spring) var(--spring),
@@ -567,16 +576,19 @@
     color: var(--muted);
   }
   .btn-sm {
-    height: 36px;
-    padding: 0 14px;
+    min-height: 36px;
+    padding: 6px 14px;
     font-size: 0.8125rem;
   }
   .btn-icon {
     width: 44px;
+    height: 44px;
     padding: 0;
   }
   .btn-sm.btn-icon {
     width: 36px;
+    height: 36px;
+    padding: 0;
   }
   /* Small controls keep a 44px-high touch area; icons grow sideways as well. */
   .btn-sm::after,
@@ -608,8 +620,8 @@
     align-items: center;
     gap: 6px;
     max-width: 100%;
-    height: 36px;
-    padding: 0 14px;
+    min-height: 36px;
+    padding: 6px 14px;
     border-radius: var(--r-full);
     background: var(--track);
     color: var(--text);
@@ -660,7 +672,7 @@
     gap: 5px;
     min-height: 22px;
     padding: 2px 9px;
-    border-radius: 11px;
+    border-radius: var(--r-full);
     background: var(--track);
     color: var(--muted);
     font-size: 0.75rem;
@@ -713,8 +725,8 @@
     display: block;
     width: 100%;
     min-width: 0;
-    height: 48px;
-    padding: 0 16px;
+    min-height: 48px;
+    padding: 10px 16px;
     border-radius: var(--r-input);
     background: var(--well);
     font-size: 1rem;
@@ -760,6 +772,30 @@
     pointer-events: none;
   }
 
+  .segments-wrap[data-scroll] {
+    margin-block: -2px;
+    padding-block: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .segments-wrap[data-scroll]::-webkit-scrollbar {
+    display: none;
+  }
+  .segments-wrap[data-fade='right'] {
+    mask-image: linear-gradient(90deg, #000, #000 calc(100% - 18px), transparent);
+  }
+  .segments-wrap[data-fade='left'] {
+    mask-image: linear-gradient(90deg, transparent, #000 18px, #000);
+  }
+  .segments-wrap[data-fade='both'] {
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      #000 18px,
+      #000 calc(100% - 18px),
+      transparent
+    );
+  }
   .segments {
     --at: 0;
     --of: 1;
@@ -767,10 +803,15 @@
     display: grid;
     grid-auto-columns: minmax(0, 1fr);
     grid-auto-flow: column;
-    height: 44px;
+    min-height: 44px;
     padding: 4px;
     border-radius: var(--r-full);
     background: var(--track);
+  }
+  .segments-wrap[data-scroll] > .segments {
+    grid-auto-columns: max-content;
+    width: max-content;
+    min-width: 100%;
   }
   .segment {
     position: relative;
@@ -778,6 +819,7 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
+    min-width: 0;
     padding: 0 6px;
     border-radius: var(--r-full);
     color: var(--muted);
@@ -788,10 +830,16 @@
     cursor: pointer;
     transition: color var(--d-fast) var(--ease-out);
   }
+  .segments-wrap[data-scroll] .segment {
+    padding: 6px 14px;
+  }
   @media (max-width: 359px) {
     .segment {
       padding: 0 2px;
       font-size: 0.8125rem;
+    }
+    .segments-wrap[data-scroll] .segment {
+      padding: 6px 12px;
     }
   }
   .segment::after {
@@ -808,14 +856,24 @@
   .segments:has(> :disabled) {
     opacity: 0.45;
   }
+  .segments-em {
+    position: absolute;
+    width: 1rem;
+    height: 1rem;
+    pointer-events: none;
+    visibility: hidden;
+  }
   .segments-thumb {
     --cell: calc((100% - 8px) / var(--of));
     position: absolute;
-    inset: 4px calc(4px + var(--cell) * (var(--of) - 1 - var(--at))) 4px
-      calc(4px + var(--cell) * var(--at));
+    inset: 4px var(--thumb-r, calc(4px + var(--cell) * (var(--of) - 1 - var(--at)))) 4px
+      var(--thumb-l, calc(4px + var(--cell) * var(--at)));
     border-radius: var(--r-full);
     background: var(--thumb);
     box-shadow: var(--lift-thumb);
+  }
+  .segments[data-instant] > .segments-thumb {
+    transition: none;
   }
   /* The leading edge runs ahead, so the thumb stretches while it travels. */
   .segments[data-dir='fwd'] > .segments-thumb {

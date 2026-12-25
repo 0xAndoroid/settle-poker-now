@@ -263,11 +263,11 @@ function LivePlayerRow({
 
   return (
     <li className="row" id={`player-${summary.playerId}`}>
-      <div className="row-line flex items-center justify-between gap-2">
+      <div className="row-line flex flex-wrap items-center justify-between gap-2">
         <button
           ref={rowRef}
           type="button"
-          className="row-press min-w-0"
+          className="row-press min-w-0 flex-1 basis-[4.5rem]"
           aria-expanded={open}
           onClick={() => {
             setRenaming(false);

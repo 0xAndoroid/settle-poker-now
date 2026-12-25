@@ -27,8 +27,12 @@ export function Hero({ label, corner, title, long = false, sub, actions, childre
         {title}
       </h1>
       {(sub || actions) && (
-        <div className="mt-2 flex items-center justify-between gap-3">
-          <div className="break-anywhere min-w-0 text-pretty text-[1rem] leading-6 text-muted">{sub}</div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div
+            className={`break-anywhere min-w-0 text-pretty text-[1rem] leading-6 text-muted${actions ? ' flex-1 basis-[4.5rem]' : ''}`}
+          >
+            {sub}
+          </div>
           {actions}
         </div>
       )}

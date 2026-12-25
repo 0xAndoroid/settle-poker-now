@@ -10,7 +10,7 @@ export function Masthead({ onReset, showReset }: MastheadProps) {
         <button
           type="button"
           onClick={onReset}
-          className="-ml-1 flex h-11 items-center gap-2.5 rounded-[var(--r-sm)] px-1"
+          className="-ml-1 flex min-h-11 items-center gap-2.5 rounded-[var(--r-sm)] px-1 py-1"
           aria-label="settle.andrew.ee, go to the start page"
         >
           <Brandmark />
