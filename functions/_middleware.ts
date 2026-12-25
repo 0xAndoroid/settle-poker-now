@@ -13,7 +13,7 @@
  */
 
 import { countPeople } from '../src/lib/aliases';
-import { count } from '../src/lib/money';
+import { count, formatDollars } from '../src/lib/money';
 import { projectSettlementPlan } from '../src/lib/persistedProjection';
 import { loadGame, type DbGameSnapshot } from './lib/db';
 import { recordUncaughtErrors } from './lib/error-log';
@@ -75,7 +75,7 @@ interface PageMeta {
   ogUrl: string;
 }
 
-function buildMeta(
+export function buildMeta(
   gameId: string,
   snapshot: DbGameSnapshot | null,
   origin: string
@@ -97,10 +97,7 @@ function buildMeta(
     'player'
   );
   const total = payments.reduce((acc, p) => acc + p.amountCents, 0);
-  const totalUsd = `$${(total / 100).toLocaleString('en-US', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  })}`;
+  const totalUsd = formatDollars(total);
 
   const title = !isFullyBalanced
     ? `Settlement pending · ${everybody}`
