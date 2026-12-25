@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { formatTime } from '@/lib/dates';
 import {
   describeChange,
@@ -17,6 +16,8 @@ interface LiveActivityPanelProps {
   playerName: PlayerName;
   outboxItems: LiveOutboxItem[];
   onVoidEntry: (entryId: string, reason?: string | null) => Promise<void>;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
 interface Line {
@@ -32,8 +33,9 @@ export function LiveActivityPanel({
   playerName,
   outboxItems,
   onVoidEntry,
+  open,
+  onOpenChange,
 }: LiveActivityPanelProps) {
-  const [open, setOpen] = useState(false);
   const waiting = outboxItems.filter(isPending).slice(-5);
   const lines: Line[] = [
     ...snapshot.entries.map((entry) => ({
@@ -62,7 +64,7 @@ export function LiveActivityPanel({
       <h2 id="activity-heading">
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => onOpenChange(!open)}
           aria-expanded={open}
           className="relative flex min-h-8 w-full items-center justify-between gap-3 text-left after:absolute after:-inset-x-2 after:-inset-y-1.5"
         >

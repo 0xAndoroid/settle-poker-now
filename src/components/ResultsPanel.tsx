@@ -1,10 +1,9 @@
 import type { ReactNode } from 'react';
 import { useRowMotion } from '@/hooks/useRowMotion';
-import { ledgerBalances } from '@/lib/csv';
 import { describeInPlay } from '@/lib/chips';
 import { cn } from '@/lib/cn';
 import { formatDollars } from '@/lib/money';
-import type { EffectiveBalance, LedgerRow } from '@/lib/types';
+import type { EffectiveBalance } from '@/lib/types';
 import { Result } from './Amount';
 import { ChevronRight } from './Icons';
 
@@ -16,7 +15,8 @@ export interface MergedPlayer {
 }
 
 interface ResultsPanelProps {
-  rows: LedgerRow[];
+  /** Exact unsettled net sum: negative while money is in play, positive when overdrawn. */
+  differenceCents: number;
   balances: EffectiveBalance[];
   /** Players who have not cashed out yet: their result is not known. */
   stillIn?: ReadonlySet<string>;
@@ -35,7 +35,7 @@ interface ResultsPanelProps {
 const NONE: ReadonlySet<string> = new Set();
 
 export function ResultsPanel({
-  rows,
+  differenceCents,
   balances,
   stillIn = NONE,
   tagsByPlayer,
@@ -47,7 +47,7 @@ export function ResultsPanel({
   below,
 }: ResultsPanelProps) {
   const listRef = useRowMotion<HTMLUListElement>();
-  const { sumCents } = ledgerBalances(rows);
+  const rest = describeRest(differenceCents, stillIn);
   const isIn = (id: string) => Number(stillIn.has(id));
   const sorted = balances.slice().sort(
     (a, b) =>
@@ -102,19 +102,17 @@ export function ResultsPanel({
           />
         ))}
       </ul>
-      {sumCents !== 0 && <p className="num mt-1.5 text-muted">{describeRest(sumCents, stillIn)}</p>}
+      {rest && <p className="num mt-1.5 text-muted">{rest}</p>}
       {below}
     </section>
   );
 }
 
 /** While someone plays, results that do not add up to zero are money on the table. */
-function describeRest(sumCents: number, stillIn: ReadonlySet<string>): string {
-  if (stillIn.size > 0) {
-    const { amountCents, words } = describeInPlay(-sumCents);
-    return `${formatDollars(amountCents)} ${words}`;
-  }
-  return `${formatDollars(Math.abs(sumCents))} ${sumCents > 0 ? 'missing' : 'left over'}`;
+function describeRest(differenceCents: number, stillIn: ReadonlySet<string>): string | null {
+  if (differenceCents === 0) return null;
+  if (stillIn.size > 0) return describeInPlay(-differenceCents).line;
+  return `${formatDollars(Math.abs(differenceCents))} ${differenceCents > 0 ? 'missing' : 'left over'}`;
 }
 
 interface PlayerRowProps {

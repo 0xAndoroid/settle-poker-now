@@ -227,7 +227,7 @@ export function PersistentGameView({
           results: (
             <>
               <ResultsPanel
-                rows={projection.originalRows}
+                differenceCents={projection.originalRows.reduce((sum, row) => sum + row.netCents, 0)}
                 balances={projection.balances}
                 merged={game.players
                   .filter((player) => plan.canonical.has(player.playerId))

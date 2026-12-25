@@ -391,7 +391,8 @@ export function EphemeralView({
   );
 
   const contradicts = plan.cyclePlayerIds.length > 0;
-  const unresolved = balancedLedger.rows.reduce((sum, row) => sum + row.netCents, 0) !== 0;
+  const differenceCents = balancedLedger.rows.reduce((sum, row) => sum + row.netCents, 0);
+  const unresolved = differenceCents !== 0;
   const blocked = contradicts || unresolved;
   const payers = countPeople(plan.txns.flatMap((txn) => [txn.fromId, txn.toId]), canonical);
 
@@ -474,7 +475,7 @@ export function EphemeralView({
         onHighlight={setHighlightedPlayerId}
       />
       <ResultsPanel
-        rows={balancedLedger.rows}
+        differenceCents={differenceCents}
         balances={balances}
         tagsByPlayer={tagsByPlayer}
         merged={merged}

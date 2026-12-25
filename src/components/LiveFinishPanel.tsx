@@ -180,7 +180,11 @@ export function LiveFinishPanel({
 
       {(gameComplete || someoneIsOut) && (
         <>
-          <ResultsPanel rows={rows} balances={balances} stillIn={inIds} />
+          <ResultsPanel
+            differenceCents={gameComplete && !failed.has('balanced') ? 0 : deltaCents}
+            balances={balances}
+            stillIn={inIds}
+          />
           {(gameComplete || plan.txns.length > 0) && (
             <PaymentsPanel
               plan={plan}

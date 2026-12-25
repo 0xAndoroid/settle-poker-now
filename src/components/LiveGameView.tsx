@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { useLiveGame } from '@/hooks/useLiveGame';
 import type { PushToast } from '@/hooks/useToast';
-import { describeInPlay } from '@/lib/chips';
+import { describeBankIssue, describeInPlay } from '@/lib/chips';
 import { cn } from '@/lib/cn';
 import { formatDay } from '@/lib/dates';
 import { errorMessage } from '@/lib/errors';
@@ -67,6 +67,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
   );
   const isolations = useMemo(() => normalizeLiveIsolations(localRules, ids), [localRules, ids]);
   const [tab, setTab] = useState<Tab>('table');
+  const [logOpen, setLogOpen] = useState(false);
   const [entry, setEntry] = useState<OpenEntry | null>(null);
   /** The card to bring into view once its tab is showing. */
   const [target, setTarget] = useState<string | null>(null);
@@ -102,8 +103,8 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
 
   useEffect(() => {
     if (!snapshot) return;
-    const { amountCents, short } = describeInPlay(snapshot.bankSummary.chipsInPlayCents);
-    document.title = `Live · ${count(snapshot.players.length, 'player')} · ${formatDollars(amountCents)} ${short}`;
+    const { shortLine } = describeInPlay(snapshot.bankSummary.chipsInPlayCents);
+    document.title = `Live · ${count(snapshot.players.length, 'player')} · ${shortLine}`;
   }, [snapshot]);
 
   useEffect(() => {
@@ -214,6 +215,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
     });
   const paid = entries.filter((row) => row.entryType === 'prior_payment' && row.voidedAt === null);
   const { latestTableDeltaCents, latestBankDeltaCents } = snapshot.bankSummary;
+  const bankIssue = describeBankIssue(snapshot.bankSummary);
 
   return (
     <Page
@@ -241,8 +243,11 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
           {
             key: 'bank',
             label: 'Bank',
-            alert:
-              latestTableDeltaCents || latestBankDeltaCents ? 'The chips do not match' : undefined,
+            alert: bankIssue
+              ? bankIssue.heading
+              : latestTableDeltaCents || latestBankDeltaCents
+                ? 'The chips do not match'
+                : undefined,
           },
           { key: 'paid', label: 'Paid', count: paid.length },
           { key: 'log', label: 'Log' },
@@ -285,7 +290,17 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
               />
             </>
           ),
-          bank: <ChipBankPanel snapshot={snapshot} onAddCheckpoint={live.addChipCheckpoint} />,
+          bank: (
+            <ChipBankPanel
+              snapshot={snapshot}
+              onAddCheckpoint={live.addChipCheckpoint}
+              onOpenLog={() => {
+                setLogOpen(true);
+                setTab('log');
+                setTarget('activity-heading');
+              }}
+            />
+          ),
           paid: (
             <>
               <AlreadyPaidPanel
@@ -328,6 +343,8 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
                 playerName={playerName}
                 outboxItems={live.outboxItems}
                 onVoidEntry={live.voidEntry}
+                open={logOpen}
+                onOpenChange={setLogOpen}
               />
               <LiveTablePanel
                 liveUrl={liveUrl}
@@ -362,7 +379,7 @@ function LiveHero({
   const empty = players.length === 0;
   const inPlay = describeInPlay(bankSummary.chipsInPlayCents);
   // That takes a whole sentence, which stands under the figure.
-  const overdrawn = bankSummary.chipsInPlayCents < 0;
+  const { overdrawn } = inPlay;
   const share = { url: liveUrl, title: 'Live poker table', pushToast };
 
   return (
