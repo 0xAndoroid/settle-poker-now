@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { errorMessage } from '@/lib/errors';
 import { centsFromDollarsString, formatDollars } from '@/lib/money';
 import { AmountField, FormError, type FieldProblem } from './FormControls';
@@ -8,7 +8,7 @@ export type LiveEntryMode = 'buy_in' | 'cash_out';
 interface LiveEntryFormProps {
   mode: LiveEntryMode;
   playerName: string;
-  recentAmounts: number[];
+  buyInAmounts: number[];
   onClose: () => void;
   onSubmit: (args: { amountCents: number; isFinal: boolean }) => Promise<void>;
 }
@@ -16,22 +16,17 @@ interface LiveEntryFormProps {
 export function LiveEntryForm({
   mode,
   playerName,
-  recentAmounts,
+  buyInAmounts,
   onClose,
   onSubmit,
 }: LiveEntryFormProps) {
+  const amountId = useId();
   const [amount, setAmount] = useState('');
   const [isFinal, setIsFinal] = useState(mode !== 'buy_in');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<FieldProblem<'amount'> | null>(null);
 
-  // Picked when the form opens, so the buttons stay where they are while it is used.
-  const [chips] = useState(() => {
-    const defaults = [2_000, 4_000, 10_000];
-    return Array.from(new Set([...recentAmounts, ...defaults]))
-      .filter((value) => value > 0)
-      .slice(0, 5);
-  });
+  const shortcuts = mode === 'cash_out' ? [0] : buyInAmounts;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -59,7 +54,7 @@ export function LiveEntryForm({
   return (
     <form onSubmit={(event) => void submit(event)} className="grid gap-3 pb-1.5 pt-3">
       <AmountField
-        id="entry-amount"
+        id={amountId}
         label={mode === 'buy_in' ? `${playerName} buys in for` : `${playerName} cashes out`}
         value={amount}
         onChange={(value) => {
@@ -67,28 +62,38 @@ export function LiveEntryForm({
           setError(null);
         }}
         error={error?.field && error.message}
+        disabled={saving}
         autoFocus
-      />
-      <div className="flex flex-wrap gap-2">
-        {chips.map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => {
-              setAmount(formatDollars(value, { symbol: false }));
-              setError(null);
-            }}
-            className="chip num"
-          >
-            {formatDollars(value)}
-          </button>
-        ))}
-      </div>
+      >
+        {shortcuts.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {shortcuts.map((value) => (
+              <button
+                key={value}
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setAmount(formatDollars(value, { symbol: false }));
+                  if (mode === 'cash_out') setIsFinal(true);
+                  setError(null);
+                }}
+                className="chip num"
+              >
+                {mode === 'cash_out' && 'Busted · '}
+                {formatDollars(value)}
+              </button>
+            ))}
+          </div>
+        )}
+      </AmountField>
       {mode === 'cash_out' && (
-        <label className="flex min-h-11 cursor-pointer items-center gap-3">
+        <label
+          className={`flex min-h-11 items-center gap-3 ${saving ? 'cursor-default opacity-[0.45]' : 'cursor-pointer'}`}
+        >
           <span className="check">
             <input
               type="checkbox"
+              disabled={saving}
               checked={isFinal}
               onChange={(event) => setIsFinal(event.target.checked)}
             />

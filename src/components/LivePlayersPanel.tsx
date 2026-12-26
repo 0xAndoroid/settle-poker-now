@@ -23,6 +23,7 @@ import { Reveal } from './Reveal';
 
 /** The one buy-in or cash-out form that is open at the table. */
 export interface OpenEntry {
+  formId: number;
   mode: LiveEntryMode;
   playerId: string;
   /** The buy-in that a final cash-out closes. */
@@ -70,12 +71,15 @@ export function LivePlayersPanel({
   const [openPlayerId, setOpenPlayerId] = useState<string | null>(null);
   const [sendingLossPlayerId, setSendingLossPlayerId] = useState<string | null>(null);
 
-  const recentAmounts = useMemo(() => {
-    return snapshot.entries
-      .filter((row) => row.voidedAt === null && row.amountCents > 0)
-      .slice(-6)
-      .map((row) => row.amountCents)
-      .reverse();
+  const buyInAmounts = useMemo(() => {
+    const amounts = new Set<number>();
+    for (let i = snapshot.entries.length - 1; i >= 0 && amounts.size < 5; i--) {
+      const row = snapshot.entries[i]!;
+      if (row.entryType === 'buy_in' && row.voidedAt === null && row.amountCents > 0) {
+        amounts.add(row.amountCents);
+      }
+    }
+    return [...amounts].sort((a, b) => a - b);
   }, [snapshot.entries]);
 
   const addPlayer = async (event: FormEvent) => {
@@ -170,7 +174,7 @@ export function LivePlayersPanel({
                 setOpenPlayerId((current) => (current === playerId ? null : playerId))
               }
               entry={entry?.playerId === playerId ? entry : null}
-              recentAmounts={recentAmounts}
+              buyInAmounts={buyInAmounts}
               onOpenEntry={(mode) => onOpenEntry(mode, playerId)}
               onCloseEntry={onCloseEntry}
               onAddEntry={onAddEntry}
@@ -217,7 +221,7 @@ interface LivePlayerRowProps {
   open: boolean;
   onToggle: () => void;
   entry: OpenEntry | null;
-  recentAmounts: number[];
+  buyInAmounts: number[];
   onOpenEntry: (mode: LiveEntryMode) => void;
   onCloseEntry: () => void;
   onAddEntry: (body: LiveEntryInput) => Promise<void>;
@@ -236,7 +240,7 @@ function LivePlayerRow({
   open,
   onToggle,
   entry,
-  recentAmounts,
+  buyInAmounts,
   onOpenEntry,
   onCloseEntry,
   onAddEntry,
@@ -354,10 +358,10 @@ function LivePlayerRow({
       <Reveal open={entry !== null}>
         {shown && (
           <LiveEntryForm
-            key={shown.mode}
+            key={shown.formId}
             mode={shown.mode}
             playerName={name}
-            recentAmounts={recentAmounts}
+            buyInAmounts={buyInAmounts}
             onClose={onCloseEntry}
             onSubmit={({ amountCents, isFinal }) =>
               onAddEntry({

@@ -145,3 +145,40 @@ test('a double press opens the sheet once and leaves it open', async ({ page }) 
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
 });
+
+test('clearing a live amount error keeps both presses on the shortcut', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 870 });
+  const game = { id: 'table123', status: 'active', version: 1, hostPlayerId: 'a',
+    totalChipBankCents: null, createdAt: 1, updatedAt: 1 };
+  const player = { playerId: 'a', name: 'Alex', status: 'active', isHost: true, sortOrder: 0 };
+  const entries = [1, 500, 1000, 20125, 123456].map((amountCents, i) => ({
+    id: `buy${i}`, playerId: 'a', entryType: 'buy_in', amountCents, voidedAt: null, createdAt: i,
+  }));
+  const snapshot = {
+    game, players: [player], entries, chipCheckpoints: [], audit: [],
+    bankSummary: { totalChipBankCents: null, expectedBankOnHandCents: null, chipsInPlayCents: 145082 },
+    playerSummaries: [{ ...player, buyInCents: 145082, cashOutCents: 0, netCents: -145082,
+      priorPaymentCents: 0, priorReceivedCents: 0, hasFinalCashout: false }],
+  };
+  await page.route('**/api/live-games/table123', (route) => route.fulfill({ json: { game: snapshot } }));
+  await page.route('**/api/live-games/table123/entries', (route) => route.fulfill({ json: { game: snapshot } }));
+  await page.goto('/live/table123');
+  for (const [action, shortcut, value] of [
+    ['Buy in Alex', '$1,234.56', '1,234.56'],
+    ['Cash out Alex', 'Busted · $0', '0'],
+  ] as const) {
+    await page.getByRole('button', { name: action }).click();
+    const amount = page.getByRole('textbox', { name: /^Alex/ });
+    await amount.fill('1.2.3');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(amount).toHaveAccessibleDescription(/Enter an amount/);
+    const chip = page.getByRole('button', { name: shortcut, exact: true });
+    await chip.scrollIntoViewIfNeeded();
+    const before = await chip.boundingBox();
+    await chip.dblclick();
+    await expect(amount).toHaveValue(value);
+    await expect(amount).toHaveAttribute('aria-invalid', 'false');
+    expect(await chip.boundingBox()).toEqual(before);
+    if (value === '0') await expect(page.getByLabel('Alex stops playing')).toBeChecked();
+  }
+});

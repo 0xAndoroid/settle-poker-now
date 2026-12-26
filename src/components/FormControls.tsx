@@ -110,6 +110,7 @@ export function TextField({
   value,
   onChange,
   error,
+  children,
   className = 'field',
   ...input
 }: TextFieldProps) {
@@ -125,6 +126,7 @@ export function TextField({
         className={className}
         {...validity(id, error)}
       />
+      {children}
     </Field>
   );
 }

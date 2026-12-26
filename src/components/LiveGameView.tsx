@@ -68,6 +68,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
   const isolations = useMemo(() => normalizeLiveIsolations(localRules, ids), [localRules, ids]);
   const [tab, setTab] = useState<Tab>('table');
   const [logOpen, setLogOpen] = useState(false);
+  const nextFormId = useRef(0);
   const [entry, setEntry] = useState<OpenEntry | null>(null);
   /** The card to bring into view once its tab is showing. */
   const [target, setTarget] = useState<string | null>(null);
@@ -207,12 +208,15 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
   };
 
   const playerName = (id: string) => players.find((p) => p.playerId === id)?.name ?? id;
-  const openEntry = (mode: LiveEntryMode, playerId: string) =>
+  const openEntry = (mode: LiveEntryMode, playerId: string) => {
+    if (entry?.mode === mode && entry.playerId === playerId) return;
     setEntry({
+      formId: nextFormId.current++,
       mode,
       playerId,
       finalBuyInId: mode === 'cash_out' ? latestBuyInId(entries, playerId) : undefined,
     });
+  };
   const paid = entries.filter((row) => row.entryType === 'prior_payment' && row.voidedAt === null);
   const { latestTableDeltaCents, latestBankDeltaCents } = snapshot.bankSummary;
   const bankIssue = describeBankIssue(snapshot.bankSummary);
@@ -260,7 +264,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
                 roundToDollars={roundToDollars}
                 entry={entry}
                 onOpenEntry={openEntry}
-                onCloseEntry={() => setEntry(null)}
+                onCloseEntry={() => setEntry((current) => (current === entry ? null : current))}
                 confirm={confirm}
                 onError={(message) => pushToast(message, 'error')}
                 onAddPlayer={live.addPlayer}

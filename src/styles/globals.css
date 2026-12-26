@@ -532,6 +532,7 @@
     transition-duration: var(--d-press), var(--d-fast), var(--d-fast), var(--d-fast);
     transition-timing-function: var(--ease-out);
   }
+  .chip:disabled,
   .btn:disabled {
     cursor: default;
     opacity: 0.45;
@@ -634,7 +635,7 @@
       transform var(--d-spring) var(--spring),
       background-color var(--d-fast) var(--ease-out);
   }
-  .chip:active {
+  .chip:active:not(:disabled) {
     transform: scale(0.955);
     transition-duration: var(--d-press), var(--d-fast);
   }
@@ -942,6 +943,9 @@
     transition:
       background-color var(--d-fast) var(--ease-out),
       box-shadow var(--d-fast) var(--ease-out);
+  }
+  .check > input:disabled {
+    cursor: default;
   }
   .check > input:checked {
     background: var(--green-mark);
