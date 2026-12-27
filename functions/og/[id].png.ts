@@ -67,10 +67,8 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   }
 
   const url = new URL(ctx.request.url);
-  const fakeN = parseInt(url.searchParams.get('fakeN') ?? '0', 10);
   // Even old preview URLs are live. Only the worker can verify the current revision.
   url.search = `?rev=${snapshot.game.updatedAt}`;
-  if (fakeN > 0) url.searchParams.set('fakeN', String(fakeN));
   const headers = {
     ...CORS_HEADERS,
     'Content-Type': 'image/png',
@@ -79,13 +77,11 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   const cached = await caches.default.match(url);
   if (cached) return new Response(cached.body, { headers });
 
-  const renderable = fakeN > 0 ? withSyntheticPayments(snapshot, fakeN) : snapshot;
-
   let pngBytes: Uint8Array;
   try {
     await ensureResvgInitialized();
     const fontBytes = await loadFontBytes(ctx.env.ASSETS, ctx.request);
-    const svg = renderSvg(renderable);
+    const svg = renderSvg(snapshot);
     const resvg = new Resvg(svg, {
       font: {
         fontBuffers: [fontBytes],
@@ -249,34 +245,4 @@ function renderPaymentRows(
       })
     )
     .join('');
-}
-
-function withSyntheticPayments(snap: DbGameSnapshot, n: number): DbGameSnapshot {
-  const cap = Math.min(n, MAX_DISPLAYED_PAYMENTS);
-  const payments: DbPayment[] = [];
-  const players = snap.players.slice();
-  const haveByName = new Map(players.map((p) => [p.playerId, p]));
-  for (let i = 0; i < cap; i++) {
-    const fromId = `synth_from_${String(i).padStart(2, '0')}`;
-    const toId = `synth_to_${String(i).padStart(2, '0')}`;
-    const fromName = `LoserMcGee${String(i + 1).padStart(2, '0')}`;
-    const toName = `Winner${String(i + 1).padStart(2, '0')}`;
-    if (!haveByName.has(fromId)) {
-      players.push({ playerId: fromId, nickname: fromName, netCents: 0 });
-    }
-    if (!haveByName.has(toId)) {
-      players.push({ playerId: toId, nickname: toName, netCents: 0 });
-    }
-    payments.push({
-      id: `synth_p_${i}`,
-      fromPlayerId: fromId,
-      toPlayerId: toId,
-      amountCents: 1500 + i * 250,
-      forced: false,
-      position: i,
-      completedAt: i % 4 === 3 ? Date.now() : null,
-      completedBy: i % 4 === 3 ? 'tester' : null,
-    });
-  }
-  return { ...snap, players, payments };
 }

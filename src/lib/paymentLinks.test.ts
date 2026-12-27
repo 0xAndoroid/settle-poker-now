@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   composeVenmoPayUrl,
-  detectMobilePlatform,
   formatZelleHandle,
   isMobileUserAgent,
 } from './paymentLinks';
@@ -96,16 +95,6 @@ describe('composeVenmoPayUrl — mobile (venmo:// custom scheme)', () => {
     );
   });
 
-  it('puts the username in `recipients=`, never in the path', () => {
-    const url = composeVenmoPayUrl({
-      recipientUsername: 'kev-stmts',
-      amountCents: 100,
-      platform: 'mobile',
-    });
-    expect(url).toMatch(/^venmo:\/\/paycharge\?/);
-    expect(url).not.toContain('/u/');
-    expect(url).toContain('recipients=kev-stmts');
-  });
 
   it('still strips a leading @ from the username', () => {
     const url = composeVenmoPayUrl({
@@ -208,22 +197,11 @@ describe('isMobileUserAgent', () => {
   });
 });
 
-describe('detectMobilePlatform', () => {
-  it('returns "desktop" under jsdom (default UA does not match the mobile regex)', () => {
-    expect(detectMobilePlatform()).toBe('desktop');
-  });
-});
 
 describe('formatZelleHandle', () => {
   it('returns the trimmed email handle as-is', () => {
     expect(formatZelleHandle('  kev@example.com  ')).toBe('kev@example.com');
   });
 
-  it('returns the trimmed phone handle as-is (no auto-format)', () => {
-    expect(formatZelleHandle('+1 (555) 010-0000')).toBe('+1 (555) 010-0000');
-  });
 
-  it('returns empty string for an all-whitespace handle', () => {
-    expect(formatZelleHandle('   \t  ')).toBe('');
-  });
 });

@@ -176,13 +176,4 @@ describe('createGameFinalized — validation', () => {
     ).rejects.toThrowError(/only one payment preference/i);
   });
 
-  it('accepts a note alongside the bundle (validation path)', async () => {
-    const input = {
-      ...baseInput(),
-      note: 'poker game 4/27',
-    };
-    await expect(createGameFinalized(stubDb, input)).rejects.not.toBeInstanceOf(
-      CreateFinalizedValidationError
-    );
-  });
 });

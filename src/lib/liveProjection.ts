@@ -1,6 +1,6 @@
 import { chipVerdict } from './chips';
 import { compareIds } from './id';
-import { balanceFinalLedgerRows, DEFAULT_LEDGER_BALANCING, ledgerBalancingLabel } from './ledgerBalancing';
+import { balanceFinalLedgerRows } from './ledgerBalancing';
 import { ledgerBalances } from './csv';
 import { count, formatDollars } from './money';
 import { roundAdjustmentAmountsToDollars, roundLedgerRowsToDollars } from './settle';
@@ -251,10 +251,9 @@ export function validateLiveFinalization(
     label: string,
     ok: boolean,
     blocking: boolean,
-    detail: string | null = null,
-    warn = false
+    detail: string | null = null
   ) => {
-    checks.push({ key, label, ok, blocking, detail, warn: ok && warn });
+    checks.push({ key, label, ok, blocking, detail });
   };
 
   addCheck(
@@ -303,28 +302,8 @@ export function validateLiveFinalization(
       ? `Nobody takes the difference of ${formatDollars(Math.abs(rawLedgerCheck.sumCents))} yet.`
       : hasProportionalAdjustments
         ? `Raw ledger was off by ${formatDollars(rawLedgerCheck.sumCents, { signed: true })}.`
-        : null,
-    hasProportionalAdjustments
+        : null
   );
-
-  if (hasProportionalAdjustments) {
-    const nameById = new Map(rows.map((row) => [row.playerId, row.nickname]));
-    addCheck(
-      'proportional_adjustments',
-      `ledger difference ${ledgerBalancingLabel(snapshot.game.ledgerBalancing ?? DEFAULT_LEDGER_BALANCING, rawLedgerCheck.sumCents, rows)}`,
-      true,
-      false,
-      proportionalAdjustments
-        .map(
-          (adj) =>
-            `${nameById.get(adj.playerId) ?? adj.playerId}: ${formatDollars(adj.amountCents, {
-              signed: true,
-            })}`
-        )
-        .join(', '),
-      true
-    );
-  }
 
   const tableDelta = bank.latestTableDeltaCents ?? 0;
   const bankDelta = bank.latestBankDeltaCents ?? 0;
@@ -334,8 +313,7 @@ export function validateLiveFinalization(
     'latest chip count is balanced',
     bankIsBalanced || force,
     !force,
-    bankIsBalanced ? null : chipVerdict(bank)!.off.map((line) => `${line}.`).join(' '),
-    !bankIsBalanced
+    bankIsBalanced ? null : chipVerdict(bank)!.off.map((line) => `${line}.`).join(' ')
   );
 
   const missingAdjustmentTargets = rawAdjustments.filter(
@@ -378,16 +356,11 @@ export function validateLiveFinalization(
   const errors = checks
     .filter((check) => check.blocking && !check.ok)
     .map((check) => check.detail ?? check.label);
-  const warnings = checks
-    .filter((check) => !check.blocking && !check.ok)
-    .map((check) => check.detail ?? check.label);
-
   return {
     ok: errors.length === 0,
     gameComplete,
     checks,
     errors,
-    warnings,
     rawRows,
     rows,
     adjustments,

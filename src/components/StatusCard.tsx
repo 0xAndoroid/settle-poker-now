@@ -5,7 +5,7 @@ import { Bang, Tick } from './Icons';
 interface StatusCardProps {
   title: string;
   body?: ReactNode;
-  tone?: 'red' | 'green' | 'orange';
+  tone?: 'red' | 'green';
   /** Buttons, the main one last. */
   children?: ReactNode;
 }

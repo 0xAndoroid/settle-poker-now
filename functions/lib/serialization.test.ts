@@ -62,6 +62,19 @@ const ledger = {
 };
 const alias = { playerId: 'x', aliasToPlayerId: 'a' };
 
+it('stores and returns a normalized game note', async () => {
+  const saved = await createGameFinalized(db, {
+    ...ledger,
+    aliases: [],
+    isolations: [],
+    adjustments: [],
+    actorLabel: null,
+    note: '  poker game 4/27  ',
+  });
+  expect(saved.game.note).toBe('poker game 4/27');
+  expect(sql.prepare('SELECT note FROM games WHERE id = ?').get(saved.game.id)?.note).toBe('poker game 4/27');
+});
+
 it('rejects a changed or malformed confirmation without writing an import', async () => {
   const input = {
     ...ledger, actorLabel: null, aliases: [], isolations: [], adjustments: [],

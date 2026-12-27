@@ -5,7 +5,7 @@
 /*
  * Halo (~/.dotfiles/claude/DESIGN.md) in Telegram's palette: Night by default,
  * Day under prefers-color-scheme: light. This block owns every colour, radius,
- * curve and duration on the site; tailwind.config.js and lib/motion.ts read it.
+ * curve and duration on the site; tailwind.config.js and src/lib/motion.ts read it.
  */
 @layer base {
   :root {

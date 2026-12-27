@@ -1,4 +1,5 @@
-import { MAX_OUTBOX_ATTEMPTS, type LiveOutboxItem } from '@/lib/liveStorage';
+import { type LiveOutboxItem } from '@/lib/liveStorage';
+import { countFailedBlocking } from '@/lib/liveSync';
 import { count } from '@/lib/money';
 
 interface FailedChangesPanelProps {
@@ -25,11 +26,7 @@ export function FailedChangesPanel({
   finalized = false,
 }: FailedChangesPanelProps) {
   if (items.length === 0 && !storageError) return null;
-  const failedBlockingCount = items.filter(
-    (item) =>
-      item.status === 'failed' ||
-      (item.status === 'error' && item.attempts >= MAX_OUTBOX_ATTEMPTS)
-  ).length;
+  const failedBlockingCount = countFailedBlocking(items);
 
   return (
     <section className="card" role="alert" aria-labelledby="failed-heading">

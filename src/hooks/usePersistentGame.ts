@@ -9,6 +9,7 @@ import {
 } from '@/lib/apiClient';
 import { errorMessage, errorStatus as getErrorStatus, isConnectionError } from '@/lib/errors';
 import { canonicalPayments } from '@/lib/settle';
+import { useVisibilityPolling } from './useVisibilityPolling';
 import type { PersistedGameSnapshot, PersistedPayment } from '@/lib/types';
 
 export type LoadStatus = 'loading' | 'success' | 'error';
@@ -134,37 +135,7 @@ export function usePersistentGame(
     return () => abortRef.current?.abort();
   }, [gameId, refresh]);
 
-  useEffect(() => {
-    let timer: number | null = null;
-    const tick = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      refresh();
-    };
-    const start = () => {
-      if (timer !== null) return;
-      timer = window.setInterval(tick, POLL_INTERVAL_MS);
-    };
-    const stop = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const onVisibility = () => {
-      if (document.hidden) {
-        stop();
-      } else {
-        refresh();
-        start();
-      }
-    };
-    start();
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      stop();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [refresh]);
+  useVisibilityPolling(POLL_INTERVAL_MS, () => void refresh());
 
   const reportError = useCallback((err: unknown) => {
     onErrorRef.current?.(`Not saved. ${errorMessage(err)}`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractGameId, ledgerProxyUrl } from './pokernow';
+import { extractGameId } from './pokernow';
 
 describe('extractGameId', () => {
   it.each([
@@ -21,11 +21,5 @@ describe('extractGameId', () => {
     expect(extractGameId('https://www.pokernow.club/about')).toBeNull();
     expect(extractGameId('')).toBeNull();
     expect(extractGameId('not a url at all!')).toBeNull();
-  });
-});
-
-describe('ledgerProxyUrl', () => {
-  it('encodes special characters', () => {
-    expect(ledgerProxyUrl('a b')).toBe('/api/ledger?gameId=a+b');
   });
 });

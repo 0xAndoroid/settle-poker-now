@@ -1,4 +1,5 @@
 import { OPTIMAL_PARTITION_LIMIT } from './settle';
+import { findCycleIds } from './isolationCycles';
 import { buildCanonicalMap, canonicalOf, collapseIsolations, collapseRows } from './aliases';
 import type {
   EffectiveBalance,
@@ -50,26 +51,7 @@ export interface PersistedSnapshotProjection {
  * longer rings (A → B → C → A).
  */
 export function findIsolationCycles(rules: ReadonlyArray<IsolationRule>): string[] {
-  const parent = new Map<string, string>();
-  for (const r of rules) parent.set(r.playerId, r.counterpartId);
-  const cycles = new Set<string>();
-  for (const start of parent.keys()) {
-    if (cycles.has(start)) continue;
-    const visited = new Set<string>();
-    const chain: string[] = [];
-    let current: string | undefined = start;
-    while (current !== undefined) {
-      if (visited.has(current)) {
-        const idx = chain.indexOf(current);
-        for (const id of chain.slice(idx)) cycles.add(id);
-        break;
-      }
-      visited.add(current);
-      chain.push(current);
-      current = parent.get(current);
-    }
-  }
-  return Array.from(cycles).sort();
+  return Array.from(findCycleIds(rules)).sort();
 }
 
 export function projectPersistedSnapshot(snap: PersistedGameSnapshot): PersistedSnapshotProjection {

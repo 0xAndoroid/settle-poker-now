@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && tsc -p functions/tsconfig.json && vite build",
     "preview": "vite preview",
-    "lint": "oxlint --disable-nested-config .",
+    "lint": "oxlint --disable-nested-config . && node scripts/check-test-environments.mjs",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:smoke": "playwright test e2e/demo-settlement.spec.ts",

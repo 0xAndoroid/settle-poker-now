@@ -182,17 +182,10 @@ export function decodeHashResult(hash: string): HashDecodeResult {
   }
 }
 
-export function decodeHash(hash: string): HashState {
-  return decodeHashResult(hash).state;
-}
 
 export function readHashResultFromLocation(): HashDecodeResult {
   if (typeof window === 'undefined') return { state: { ...EMPTY }, corrupted: false };
   return decodeHashResult(window.location.hash);
-}
-
-export function readHashFromLocation(): HashState {
-  return readHashResultFromLocation().state;
 }
 
 export function writeHashToLocation(state: HashState): void {

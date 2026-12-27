@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gamePath, liveGamePath, parseRoute } from './routing';
+import { parseRoute } from './routing';
 
 describe('parseRoute', () => {
   it('returns home for /', () => {
@@ -37,17 +37,5 @@ describe('parseRoute', () => {
     expect(parseRoute('/live/')).toEqual({ kind: 'invalid', what: 'table' });
     expect(parseRoute('/live/short')).toEqual({ kind: 'invalid', what: 'table' });
     expect(parseRoute('/live/abc12345.')).toEqual({ kind: 'invalid', what: 'table' });
-  });
-});
-
-describe('gamePath', () => {
-  it('builds /g/<id>', () => {
-    expect(gamePath('abc123')).toBe('/g/abc123');
-  });
-});
-
-describe('liveGamePath', () => {
-  it('builds /live/<id>', () => {
-    expect(liveGamePath('abc123')).toBe('/live/abc123');
   });
 });

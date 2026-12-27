@@ -116,9 +116,8 @@ describe('collapseIsolations', () => {
       { playerId: 'andrew2', counterpartId: 'kevin' },
     ];
     const canonical = new Map([['andrew2', 'andrew']]);
-    const { rules: out, dropped } = collapseIsolations(rules, canonical);
+    const { rules: out } = collapseIsolations(rules, canonical);
     expect(out).toEqual([{ playerId: 'andrew', counterpartId: 'kevin' }]);
-    expect(dropped).toEqual([]);
   });
 
   it('drops a rule that becomes a self-loop after collapse', () => {
@@ -126,9 +125,8 @@ describe('collapseIsolations', () => {
       { playerId: 'andrew2', counterpartId: 'andrew' },
     ];
     const canonical = new Map([['andrew2', 'andrew']]);
-    const { rules: out, dropped } = collapseIsolations(rules, canonical);
+    const { rules: out } = collapseIsolations(rules, canonical);
     expect(out).toEqual([]);
-    expect(dropped).toEqual(['andrew2']);
   });
 
   it('prefers the canonical-authored rule when there is a collision', () => {
@@ -137,9 +135,8 @@ describe('collapseIsolations', () => {
       { playerId: 'andrew', counterpartId: 'sam' },
     ];
     const canonical = new Map([['andrew2', 'andrew']]);
-    const { rules: out, dropped } = collapseIsolations(rules, canonical);
+    const { rules: out } = collapseIsolations(rules, canonical);
     expect(out).toEqual([{ playerId: 'andrew', counterpartId: 'sam' }]);
-    expect(dropped).toContain('andrew2');
   });
 });
 

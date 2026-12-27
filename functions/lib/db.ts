@@ -40,14 +40,14 @@ import type {
 } from '../../src/lib/types';
 
 
-export type DbGame = PersistedGame & { sourceKind: SourceKind };
-export type DbPlayer = PersistedPlayer;
+type DbGame = PersistedGame & { sourceKind: SourceKind };
+type DbPlayer = PersistedPlayer;
 export type DbPayment = PersistedPayment;
-export type DbAdjustment = PersistedAdjustment;
-export type DbIsolation = PersistedIsolation;
-export type DbAlias = PersistedAlias;
-export type DbPaymentMethod = PersistedPaymentMethod;
-export type DbAuditEntry = PersistedAuditEntry;
+type DbAdjustment = PersistedAdjustment;
+type DbIsolation = PersistedIsolation;
+type DbAlias = PersistedAlias;
+type DbPaymentMethod = PersistedPaymentMethod;
+type DbAuditEntry = PersistedAuditEntry;
 export type DbGameSnapshot = Omit<PersistedGameSnapshot, 'game'> & { game: DbGame };
 
 

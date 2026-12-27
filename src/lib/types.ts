@@ -388,12 +388,6 @@ export interface LiveFinalizationCheck {
   ok: boolean;
   blocking: boolean;
   detail: string | null;
-  /**
-   * Passing but with a caveat the host should see (e.g. cashouts ≠ buyins
-   * absorbed by discrepancy corrections). Renders as an amber WARN pill
-   * instead of a green OK.
-   */
-  warn: boolean;
 }
 
 export interface LiveFinalizationValidation {
@@ -401,7 +395,6 @@ export interface LiveFinalizationValidation {
   gameComplete: boolean;
   checks: LiveFinalizationCheck[];
   errors: string[];
-  warnings: string[];
   rawRows: LedgerRow[];
   rows: LedgerRow[];
   adjustments: Adjustment[];

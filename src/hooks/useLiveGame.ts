@@ -20,6 +20,7 @@ import type {
   PersistedGameSnapshot,
 } from '@/lib/types';
 import { projectPending, useLiveOutbox, type LiveSyncState } from './useLiveOutbox';
+import { useVisibilityPolling } from './useVisibilityPolling';
 
 export type LiveLoadStatus = 'loading' | 'success' | 'error';
 
@@ -208,38 +209,11 @@ export function useLiveGame(
     };
   }, [acceptSnapshot, flush, gameId, reload]);
 
-  useEffect(() => {
-    let timer: number | null = null;
-    const tick = () => {
-      if (document.hidden || version.current === null) return;
-      void refresh();
-      void flush({ background: true });
-    };
-    const start = () => {
-      if (timer !== null) return;
-      timer = window.setInterval(tick, POLL_INTERVAL_MS);
-    };
-    const stop = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const onVisibility = () => {
-      if (document.hidden) {
-        stop();
-      } else {
-        tick();
-        start();
-      }
-    };
-    start();
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      stop();
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [flush, refresh]);
+  useVisibilityPolling(POLL_INTERVAL_MS, () => {
+    if (version.current === null) return;
+    void refresh();
+    void flush({ background: true });
+  });
 
   const finalize = useCallback(
     async (choice: LiveSettlementChoice) => {

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -286,6 +287,35 @@ describe('projectPending', () => {
     expect(projected.entries).toHaveLength(1);
   });
 
+});
+
+it('stops polling after the live table is not found', async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+    Response.json({ error: 'No live game with id "live1".' }, { status: 404 })
+  );
+  const root = createRoot(document.createElement('div'));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', fetchMock);
+  const listSpy = vi.spyOn(storage, 'listLiveOutboxItems').mockResolvedValue([]);
+  function Game() {
+    useLiveGame('live1');
+    return null;
+  }
+  try {
+    await act(async () => root.render(createElement(Game)));
+    const listCallsAfterLoad = listSpy.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(listSpy).toHaveBeenCalledTimes(listCallsAfterLoad);
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('useLiveOutbox bounded retries and backoff', () => {

@@ -53,7 +53,7 @@ function entry(
 }
 
 /**
- * Replays the server's status transitions (`statusUpdateForEntry`): a final
+ * Replays the server's status transitions (`status update for an entry`): a final
  * cashout marks the player busted/cashed_out, a later buy-in reactivates.
  * Explicit non-active statuses (e.g. removed) are kept as-is.
  */

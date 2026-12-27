@@ -35,7 +35,7 @@
       }
     },
     {
-      "files": ["**/*.{test,spec}.{ts,tsx}", "src/test/**/*.ts"],
+      "files": ["**/*.{test,spec}.{ts,tsx}"],
       "env": {
         "vitest": true
       }

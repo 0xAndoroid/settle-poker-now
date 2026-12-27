@@ -23,7 +23,7 @@ export interface AliasRule {
 /**
  * Walk the alias graph from `start` and return the canonical target.
  * On a cycle (or self-loop) returns `null`. Pure function — does not
- * mutate. Used by `addAlias` to compress chains on write AND by the
+ * mutate. Used to compress chains on write AND by the
  * server side's idempotent guard.
  */
 export function canonicalize(
@@ -130,26 +130,21 @@ export function collapseAdjustments(
  * surviving is kept. Self-loops (canonical of player == canonical of
  * counterpart) are dropped — they would have been cycles anyway.
  *
- * Returns `{ rules, dropped }`. `dropped` carries IDs of original
- * `playerId`s whose rule was discarded due to a collision so the UI
- * can surface a warning.
+ * Returns the canonical isolation rules after collapsing aliases and self-loops.
  */
 export function collapseIsolations(
   rules: ReadonlyArray<IsolationRule>,
   canonical: ReadonlyMap<string, string>
-): { rules: IsolationRule[]; dropped: string[] } {
+): { rules: IsolationRule[] } {
   interface Candidate {
     rule: IsolationRule;
-    originalPlayerId: string;
     isOwn: boolean;
   }
   const out = new Map<string, Candidate>();
-  const dropped: string[] = [];
   for (const r of rules) {
     const playerId = canonicalOf(r.playerId, canonical);
     const counterpartId = canonicalOf(r.counterpartId, canonical);
     if (playerId === counterpartId) {
-      dropped.push(r.playerId);
       continue;
     }
     const isOwn = r.playerId === playerId;
@@ -157,24 +152,18 @@ export function collapseIsolations(
     if (!existing) {
       out.set(playerId, {
         rule: { playerId, counterpartId },
-        originalPlayerId: r.playerId,
         isOwn,
       });
       continue;
     }
     if (isOwn && !existing.isOwn) {
-      dropped.push(existing.originalPlayerId);
       out.set(playerId, {
         rule: { playerId, counterpartId },
-        originalPlayerId: r.playerId,
         isOwn: true,
       });
-    } else {
-      dropped.push(r.playerId);
     }
   }
   return {
     rules: Array.from(out.values()).map((c) => c.rule),
-    dropped,
   };
 }

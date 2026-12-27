@@ -378,22 +378,6 @@ describe('liveProjection', () => {
     expect(result.proportionalAdjustments).toEqual([]);
   });
 
-  it('flags the balanced check as a warning when proportional adjustments cover a gap', () => {
-    const snap = snapshot([
-      entry('e1', 'kevin', 'buy_in', 10_000),
-      entry('e2', 'kevin', 'cash_out', 0, { isFinal: true }),
-      entry('e3', 'host', 'buy_in', 10_000),
-      entry('e4', 'host', 'cash_out', 15_000, { isFinal: true }),
-    ]);
-
-    const result = validateLiveFinalization(snap);
-    const balanced = result.checks.find((check) => check.key === 'balanced');
-    expect(balanced).toMatchObject({ ok: true, warn: true });
-    expect(
-      result.checks.find((check) => check.key === 'proportional_adjustments')
-    ).toMatchObject({ ok: true, warn: true });
-  });
-
   it('keeps the balanced check green when cashouts match buy-ins exactly', () => {
     const snap = snapshot([
       entry('e1', 'kevin', 'buy_in', 10_000),
@@ -402,10 +386,10 @@ describe('liveProjection', () => {
       entry('e4', 'host', 'cash_out', 20_000, { isFinal: true }),
     ]);
 
-    const balanced = validateLiveFinalization(snap).checks.find(
-      (check) => check.key === 'balanced'
-    );
-    expect(balanced).toMatchObject({ ok: true, warn: false });
+    const validation = validateLiveFinalization(snap);
+    const balanced = validation.checks.find((check) => check.key === 'balanced');
+    expect(balanced).toMatchObject({ ok: true, blocking: true });
+    expect(validation.checks.every((check) => check.blocking)).toBe(true);
   });
 
   it('rounds the final ledger to whole dollars when requested', () => {

@@ -1,4 +1,5 @@
 import { compareIds } from './id';
+import { findCycleIds } from './isolationCycles';
 import {
   type AliasRule,
   buildCanonicalMap,
@@ -172,48 +173,11 @@ export function applyAdjustments(
   return Array.from(byId.values());
 }
 
-interface ChainResult {
-  chain: string[];
-  cycle: boolean;
-}
-
-function walkChain(start: string, parent: Map<string, string>): ChainResult {
-  const visited = new Set<string>();
-  const chain: string[] = [];
-  let current: string | undefined = start;
-  while (current !== undefined) {
-    if (visited.has(current)) {
-      const cycleStart = chain.indexOf(current);
-      return { chain: chain.slice(cycleStart), cycle: true };
-    }
-    visited.add(current);
-    chain.push(current);
-    current = parent.get(current);
-  }
-  return { chain, cycle: false };
-}
-
 function findCyclePlayerIds(
-  rules: IsolationRule[],
+  rules: ReadonlyArray<IsolationRule>,
   validPlayerIds: ReadonlySet<string>
 ): Set<string> {
-  const parent = new Map<string, string>();
-  for (const rule of rules) {
-    if (!validPlayerIds.has(rule.playerId) || !validPlayerIds.has(rule.counterpartId)) {
-      continue;
-    }
-    parent.set(rule.playerId, rule.counterpartId);
-  }
-
-  const cycles = new Set<string>();
-  for (const start of parent.keys()) {
-    if (cycles.has(start)) continue;
-    const { chain, cycle } = walkChain(start, parent);
-    if (cycle) {
-      for (const id of chain) cycles.add(id);
-    }
-  }
-  return cycles;
+  return findCycleIds(rules, validPlayerIds);
 }
 
 interface IsolationResolution {

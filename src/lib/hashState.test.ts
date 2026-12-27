@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHash, decodeHashResult, encodeHash, type HashState } from './hashState';
+import { decodeHashResult, encodeHash, type HashState } from './hashState';
 
 describe('hashState', () => {
   it('defaults a malformed balancing field without losing the rest of the hash', () => {
@@ -12,7 +12,7 @@ describe('hashState', () => {
       u: 'cents',
       lb: { method: 'player' },
     }));
-    expect(decodeHash(hash)).toEqual({
+    expect(decodeHashResult(hash).state).toEqual({
       gameId: 'kept-game',
       adjustments: [{ id: 'paid', fromId: 'a', toId: 'b', amountCents: 100 }],
       aliases: [{ playerId: 'duplicate', aliasToPlayerId: 'a' }],
@@ -24,7 +24,7 @@ describe('hashState', () => {
   });
 
   it('defaults legacy hashes without a balancing field to winnings', () => {
-    const decoded = decodeHash(btoa(JSON.stringify({ g: 'legacy-game' })));
+    const decoded = decodeHashResult(btoa(JSON.stringify({ g: 'legacy-game' }))).state;
     expect(decoded.ledgerBalancing).toEqual({ method: 'winnings' });
     expect(decoded.gameId).toBe('legacy-game');
   });
@@ -35,7 +35,7 @@ describe('hashState', () => {
       unitOverride: null, ledgerBalancing: { method: 'cashout' },
     };
     expect(encodeHash(state)).not.toBe('');
-    expect(decodeHash(encodeHash(state))).toEqual(state);
+    expect(decodeHashResult(encodeHash(state)).state).toEqual(state);
   });
   it('round-trips a populated state', () => {
     const state: HashState = {
@@ -62,7 +62,7 @@ describe('hashState', () => {
     expect(encoded).not.toContain('+');
     expect(encoded).not.toContain('/');
     expect(encoded).not.toContain('=');
-    expect(decodeHash(encoded)).toEqual(state);
+    expect(decodeHashResult(encoded).state).toEqual(state);
   });
 
   it('produces an empty string for empty state', () => {
@@ -88,7 +88,7 @@ describe('hashState', () => {
       unitOverride: 'cents',
     };
     expect(encodeHash(state)).not.toBe('');
-    expect(decodeHash(encodeHash(state)).unitOverride).toBe('cents');
+    expect(decodeHashResult(encodeHash(state)).state.unitOverride).toBe('cents');
   });
 
   it('non-empty when only aliases are set', () => {
@@ -101,7 +101,7 @@ describe('hashState', () => {
       unitOverride: null,
     };
     expect(encodeHash(state)).not.toBe('');
-    expect(decodeHash(encodeHash(state)).aliases).toEqual([
+    expect(decodeHashResult(encodeHash(state)).state.aliases).toEqual([
       { playerId: 'a', aliasToPlayerId: 'b' },
     ]);
   });
@@ -113,7 +113,7 @@ describe('hashState', () => {
     expect(invalid.state.gameId).toBeNull();
     expect(invalid.state.adjustments).toEqual([]);
 
-    const decoded = decodeHash('not-base64-not-json');
+    const decoded = decodeHashResult('not-base64-not-json').state;
     expect(decoded.gameId).toBeNull();
     expect(decoded.adjustments).toEqual([]);
     expect(decoded.isolations).toEqual([]);
@@ -132,7 +132,7 @@ describe('hashState', () => {
       unitOverride: null,
     };
     expect(encodeHash(state)).not.toBe('');
-    expect(decodeHash(encodeHash(state)).paymentPreferences).toEqual([
+    expect(decodeHashResult(encodeHash(state)).state.paymentPreferences).toEqual([
       { playerId: 'a', rail: 'venmo' },
     ]);
   });
@@ -149,7 +149,7 @@ describe('hashState', () => {
       paymentPreferences: [],
       unitOverride: null,
     };
-    const decoded = decodeHash(encodeHash(fakeState));
+    const decoded = decodeHashResult(encodeHash(fakeState)).state;
     expect(decoded.aliases).toEqual([
       { playerId: 'kev', aliasToPlayerId: 'kevin' },
     ]);
@@ -164,7 +164,7 @@ describe('hashState', () => {
       paymentPreferences: [],
       unitOverride: null,
     };
-    expect(decodeHash(encodeHash(state))).toEqual({ ...state, ledgerBalancing: { method: 'winnings' } });
+    expect(decodeHashResult(encodeHash(state)).state).toEqual({ ...state, ledgerBalancing: { method: 'winnings' } });
   });
 
   it('rejects invalid unit override values', () => {
@@ -176,6 +176,6 @@ describe('hashState', () => {
       paymentPreferences: [],
       unitOverride: 'pesos' as unknown as HashState['unitOverride'],
     };
-    expect(decodeHash(encodeHash(bogus)).unitOverride).toBeNull();
+    expect(decodeHashResult(encodeHash(bogus)).state.unitOverride).toBeNull();
   });
 });

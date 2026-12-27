@@ -615,7 +615,7 @@ export async function voidLiveEntry(
   const when = activeRevision(snapshot.game);
   const entry = snapshot.entries.find((row) => row.id === args.entryId);
   if (!entry) throw new LiveValidationError('This entry is not in the log any more.');
-  if (entry.voidedAt !== null) return loadRequiredSnapshot(db, args.gameId);
+  if (entry.voidedAt !== null) return snapshot;
 
   const now = Math.max(Date.now(), snapshot.game.updatedAt + 1);
   await batchIdempotent(db, [

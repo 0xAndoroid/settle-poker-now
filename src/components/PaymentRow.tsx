@@ -27,7 +27,6 @@ interface PaymentRowProps {
   recipientMethod?: PersistedPaymentMethod | null;
   gameNote?: string | null;
   pushToast?: PushToast;
-  lit?: boolean;
   onHover?: (hovering: boolean) => void;
 }
 
@@ -43,7 +42,6 @@ export function PaymentRow({
   recipientMethod = null,
   gameNote = null,
   pushToast,
-  lit = false,
   onHover,
 }: PaymentRowProps) {
   const paid = completion !== undefined && completion.completedAt !== null;
@@ -93,7 +91,6 @@ export function PaymentRow({
     <li
       className="row"
       data-row={rowKey}
-      data-lit={lit}
       onPointerEnter={(event) => event.pointerType === 'mouse' && onHover?.(true)}
       onPointerLeave={(event) => event.pointerType === 'mouse' && onHover?.(false)}
     >

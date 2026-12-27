@@ -45,7 +45,7 @@ export default defineConfig({
   },
   test: {
     globals: true,
-    environment: 'jsdom',
+    environment: 'node',
     include: [
       'src/**/*.{test,spec}.{ts,tsx}',
       'functions/**/*.{test,spec}.{ts,tsx}',

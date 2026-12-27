@@ -1,4 +1,5 @@
 import type { LiveOutboxRequest } from './liveApiClient';
+import { newId } from './id';
 import type { IsolationRule, LiveGameSnapshot } from './types';
 
 export const MAX_OUTBOX_ATTEMPTS = 5;
@@ -251,7 +252,9 @@ async function tx<T>(
       const req = fn(store);
       let result: T | undefined;
       if (req) {
-        req.onsuccess = () => {
+        const onSuccess = req.onsuccess;
+        req.onsuccess = (event) => {
+          onSuccess?.call(req, event);
           result = req.result;
         };
         req.onerror = () => fail(req.error);
@@ -304,29 +307,10 @@ export async function listLiveOutboxItems(
   gameId: string
 ): Promise<LiveOutboxItem[]> {
   if (!hasIndexedDb()) return [];
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(OUTBOX_STORE, 'readonly');
-    const store = transaction.objectStore(OUTBOX_STORE);
-    const index = store.index('gameId');
-    const req = index.getAll(gameId);
-    req.onsuccess = () => {
-      const rows = (req.result as LiveOutboxItem[]).sort(
-        (a, b) => a.createdAt - b.createdAt
-      );
-      resolve(rows);
-    };
-    req.onerror = () => reject(toStorageError(req.error));
-    transaction.oncomplete = () => db.close();
-    transaction.onerror = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
-  });
+  const rows = await tx<LiveOutboxItem[]>(OUTBOX_STORE, 'readonly', (store) =>
+    store.index('gameId').getAll(gameId)
+  );
+  return (rows ?? []).sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export async function putLiveOutboxItem(item: LiveOutboxItem): Promise<void> {
@@ -339,29 +323,13 @@ export async function updateLiveOutboxItem(
   patch: Partial<Omit<LiveOutboxItem, 'clientEventId'>>
 ): Promise<void> {
   if (!hasIndexedDb()) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(OUTBOX_STORE, 'readwrite');
-    const store = transaction.objectStore(OUTBOX_STORE);
-    const getReq = store.get(clientEventId);
-    getReq.onsuccess = () => {
-      const existing = getReq.result as LiveOutboxItem | undefined;
-      if (!existing) return;
-      store.put({ ...existing, ...patch });
+  await tx<void>(OUTBOX_STORE, 'readwrite', (store) => {
+    const req = store.get(clientEventId);
+    req.onsuccess = () => {
+      const existing = req.result as LiveOutboxItem | undefined;
+      if (existing) store.put({ ...existing, ...patch });
     };
-    getReq.onerror = () => reject(toStorageError(getReq.error));
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
+    return req;
   });
 }
 
@@ -369,55 +337,22 @@ export async function deleteLiveOutboxItemsByIds(
   clientEventIds: ReadonlyArray<string>
 ): Promise<void> {
   if (!hasIndexedDb() || clientEventIds.length === 0) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(OUTBOX_STORE, 'readwrite');
-    const store = transaction.objectStore(OUTBOX_STORE);
-    for (const id of clientEventIds) {
-      store.delete(id);
-    }
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
+  await tx<void>(OUTBOX_STORE, 'readwrite', (store) => {
+    for (const id of clientEventIds) store.delete(id);
   });
 }
 
 export async function deleteLiveOutboxItems(gameId: string): Promise<void> {
   if (!hasIndexedDb()) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(OUTBOX_STORE, 'readwrite');
-    const store = transaction.objectStore(OUTBOX_STORE);
-    const index = store.index('gameId');
-    const req = index.openCursor(IDBKeyRange.only(gameId));
+  await tx<IDBCursorWithValue | null>(OUTBOX_STORE, 'readwrite', (store) => {
+    const req = store.index('gameId').openCursor(IDBKeyRange.only(gameId));
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
       cursor.delete();
       cursor.continue();
     };
-    req.onerror = () => reject(toStorageError(req.error));
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(toStorageError(transaction.error));
-    };
+    return req;
   });
 }
 
@@ -489,8 +424,5 @@ export function clearLiveLocalPrefs(gameId: string): void {
 }
 
 export function newClientEventId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `ce_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return newId('ce_');
 }
