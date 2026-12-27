@@ -48,6 +48,7 @@ export function useLiveGame(
   failedOutboxItems: LiveOutboxItem[];
   pendingCount: number;
   syncState: LiveSyncState;
+  storageError: string | null;
   refresh: () => Promise<void>;
   retryOutboxItem: (clientEventId: string) => Promise<void>;
   discardOutboxItem: (clientEventId: string) => Promise<void>;
@@ -87,7 +88,7 @@ export function useLiveGame(
       if (snapshot.game.id !== gameId || version.current === null) return;
       if (snapshot.game.version < version.current) return;
       version.current = snapshot.game.version;
-      if (source !== 'cache') void putCachedLiveSnapshot(snapshot);
+      if (source !== 'cache') void putCachedLiveSnapshot(snapshot).catch(() => undefined);
       setState({
         status: 'success',
         game: snapshot,
@@ -107,6 +108,7 @@ export function useLiveGame(
     failedItems,
     pendingCount,
     syncState,
+    storageError,
     reload,
     queue: enqueue,
     flush,
@@ -132,9 +134,11 @@ export function useLiveGame(
     });
     version.current = 0;
     let active = true;
-    void getCachedLiveSnapshot(gameId).then((cached) => {
-      if (cached && active) acceptSnapshot(cached, 'cache');
-    });
+    void getCachedLiveSnapshot(gameId)
+      .then((cached) => {
+        if (cached && active) acceptSnapshot(cached, 'cache');
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       version.current = null;
@@ -156,7 +160,7 @@ export function useLiveGame(
       const status = getErrorStatus(err);
       if (status === 404) {
         version.current = null;
-        void deleteCachedLiveSnapshot(gameId);
+        void deleteCachedLiveSnapshot(gameId).catch(() => undefined);
       }
       setState((prev) =>
         prev.game && status !== 404
@@ -267,6 +271,7 @@ export function useLiveGame(
       failedOutboxItems: failedItems,
       pendingCount,
       syncState,
+      storageError,
       refresh,
       retryOutboxItem: retryItem,
       discardOutboxItem: discardItem,
@@ -296,6 +301,6 @@ export function useLiveGame(
       },
       finalize,
     }),
-    [discardItem, enqueue, failedItems, finalize, items, pendingCount, projected, refresh, retryItem, state, syncState]
+    [discardItem, enqueue, failedItems, finalize, items, pendingCount, projected, refresh, retryItem, state, storageError, syncState]
   );
 }

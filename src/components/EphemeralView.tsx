@@ -14,7 +14,7 @@ import { createFinalizedGame } from '@/lib/apiClient';
 import { parseLedgerCsv } from '@/lib/csv';
 import { formatDay } from '@/lib/dates';
 import { errorMessage } from '@/lib/errors';
-import { readHashFromLocation, writeHashToLocation } from '@/lib/hashState';
+import { readHashResultFromLocation, writeHashToLocation } from '@/lib/hashState';
 import { newId } from '@/lib/id';
 import { DEFAULT_LEDGER_BALANCING } from '@/lib/ledgerBalancing';
 import { createLiveGameRemote } from '@/lib/liveApiClient';
@@ -90,7 +90,9 @@ export function EphemeralView({
   onShared,
   pushToast,
 }: EphemeralViewProps) {
-  const [initial] = useState(readHashFromLocation);
+  const [initialHash] = useState(readHashResultFromLocation);
+  const initial = initialHash.state;
+  const [corruptedLink, setCorruptedLink] = useState(initialHash.corrupted);
   const { state: ledger, fetchGame, reset: resetLedger } = useLedger(initial.gameId);
 
   const [adjustments, setAdjustments] = useState<Adjustment[]>(initial.adjustments);
@@ -118,6 +120,7 @@ export function EphemeralView({
   const slow = useSlow(ledger.status === 'loading');
 
   useEffect(() => {
+    if (corruptedLink) return;
     writeHashToLocation({
       gameId: ledger.gameId,
       adjustments,
@@ -129,6 +132,7 @@ export function EphemeralView({
       ledgerBalancing,
     });
   }, [
+    corruptedLink,
     ledger.gameId,
     adjustments,
     isolations,
@@ -247,6 +251,7 @@ export function EphemeralView({
 
   /** Back to the start page, with the link still in its field. */
   const backToStart = useCallback(() => {
+    setCorruptedLink(false);
     resetLedger();
     clearAdjustments();
     setNote('');
@@ -308,6 +313,18 @@ export function EphemeralView({
     }
   };
 
+  if (corruptedLink) {
+    return (
+      <StatusCard
+        title="Link couldn’t be loaded"
+        body="That shared link was incomplete and couldn’t be loaded. Paste the PokerNow link or ask for the link again."
+      >
+        <button type="button" className="btn btn-primary" onClick={backToStart}>
+          Go to the start page
+        </button>
+      </StatusCard>
+    );
+  }
   if (ledger.status === 'idle' || (ledger.status === 'loading' && openedFrom === 'start' && !slow)) {
     return (
       <StartPage

@@ -4,6 +4,8 @@ import { StatusCard } from './StatusCard';
 interface LoadProblemProps {
   /** The server answered that there is no such game. */
   missing: boolean;
+  /** The link itself is malformed (truncated or trailing punctuation). */
+  invalid?: boolean;
   what: 'game' | 'table';
   /** What the server said, when it answered with something else. */
   message: string | null;
@@ -12,11 +14,21 @@ interface LoadProblemProps {
 }
 
 /** A shared link or a live table that did not open. The page keeps trying by itself. */
-export function LoadProblem({ missing, what, message, onRetry, onStart }: LoadProblemProps) {
+export function LoadProblem({
+  missing,
+  invalid = false,
+  what,
+  message,
+  onRetry,
+  onStart,
+}: LoadProblemProps) {
   const [trying, setTrying] = useState(false);
   if (missing) {
+    const body = invalid
+      ? `That ${what} link looks incomplete or invalid. Check the link or ask for a new one.`
+      : `There is no ${what} at this link. Check it, or ask for a new one.`;
     return (
-      <StatusCard title="Not found" body={`There is no ${what} at this link. Check it, or ask for a new one.`}>
+      <StatusCard title="Not found" body={body}>
         <button type="button" className="btn btn-primary" onClick={onStart}>
           Go to the start page
         </button>

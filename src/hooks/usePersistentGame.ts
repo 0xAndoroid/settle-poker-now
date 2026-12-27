@@ -7,7 +7,7 @@ import {
   setPaymentMethodsRemote,
   type PaymentMethodInput,
 } from '@/lib/apiClient';
-import { errorMessage, errorStatus as getErrorStatus } from '@/lib/errors';
+import { errorMessage, errorStatus as getErrorStatus, isConnectionError } from '@/lib/errors';
 import { canonicalPayments } from '@/lib/settle';
 import type { PersistedGameSnapshot, PersistedPayment } from '@/lib/types';
 
@@ -75,7 +75,9 @@ export function usePersistentGame(
   state: PersistentGameState;
   refresh: () => Promise<void>;
   togglePayment: (paymentId: string, completed: boolean) => Promise<void>;
-  savePaymentMethods: (args: SavePaymentMethodsArgs) => Promise<boolean>;
+  savePaymentMethods: (
+    args: SavePaymentMethodsArgs
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   saveNote: (note: string | null) => Promise<boolean>;
   finalizeLegacy: () => Promise<boolean>;
 } {
@@ -193,7 +195,10 @@ export function usePersistentGame(
   );
 
   const savePaymentMethods = useCallback(
-    async ({ actorLabel: actorOverride, ...args }: SavePaymentMethodsArgs) => {
+    async ({
+      actorLabel: actorOverride,
+      ...args
+    }: SavePaymentMethodsArgs): Promise<{ ok: true } | { ok: false; error: string }> => {
       try {
         const game = await setPaymentMethodsRemote({
           gameId,
@@ -201,13 +206,15 @@ export function usePersistentGame(
           ...args,
         });
         accept(game);
-        return true;
+        return { ok: true };
       } catch (err) {
-        reportError(err);
-        return false;
+        const error = isConnectionError(err)
+          ? 'Not saved. Check your connection and try again—your Venmo and Zelle details are still in the form.'
+          : `Not saved. ${errorMessage(err)} Your Venmo and Zelle details are still in the form.`;
+        return { ok: false, error };
       }
     },
-    [accept, actorLabel, gameId, reportError]
+    [accept, actorLabel, gameId]
   );
 
   const finalizeLegacy = useCallback(async () => {

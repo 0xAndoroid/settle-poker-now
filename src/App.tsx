@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EphemeralView } from './components/EphemeralView';
 import { LiveGameView } from './components/LiveGameView';
+import { LoadProblem } from './components/LoadProblem';
 import { Masthead } from './components/Masthead';
 import { PersistentGameView } from './components/PersistentGameView';
 import { ToastViewport } from './components/Toast';
@@ -26,6 +27,7 @@ export default function App() {
     // Taken along once: the next visit loads what happened since.
     if (route.kind === 'game') madeRef.current = null;
     if (route.kind === 'live') document.title = 'Live table · settle.andrew.ee';
+    else if (route.kind === 'invalid') document.title = 'Not found · settle.andrew.ee';
     else if (route.kind === 'home') document.title = 'settle.andrew.ee · poker night settlement';
   }, [route]);
 
@@ -64,6 +66,17 @@ export default function App() {
           onFinished={takeAlong}
           pushToast={pushToast}
           confirm={confirm}
+        />
+      )}
+
+      {route.kind === 'invalid' && (
+        <LoadProblem
+          missing
+          invalid
+          what={route.what}
+          message={null}
+          onRetry={async () => undefined}
+          onStart={() => navigate('/')}
         />
       )}
 

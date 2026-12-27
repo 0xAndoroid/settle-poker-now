@@ -3,16 +3,21 @@ import { flushSync } from 'react-dom';
 export type Route =
   | { kind: 'home' }
   | { kind: 'game'; id: string }
-  | { kind: 'live'; id: string };
+  | { kind: 'live'; id: string }
+  | { kind: 'invalid'; what: 'game' | 'table' };
 
 const GAME_PATH = /^\/g\/([0-9a-z]{6,16})\/?$/i;
 const LIVE_PATH = /^\/live\/([0-9a-z]{6,16})\/?$/i;
+const GAME_PREFIX = /^\/g(?:\/.*)?$/i;
+const LIVE_PREFIX = /^\/live(?:\/.*)?$/i;
 
 export function parseRoute(pathname: string): Route {
   const gameMatch = pathname.match(GAME_PATH);
   if (gameMatch) return { kind: 'game', id: gameMatch[1]! };
   const liveMatch = pathname.match(LIVE_PATH);
   if (liveMatch) return { kind: 'live', id: liveMatch[1]! };
+  if (GAME_PREFIX.test(pathname)) return { kind: 'invalid', what: 'game' };
+  if (LIVE_PREFIX.test(pathname)) return { kind: 'invalid', what: 'table' };
   return { kind: 'home' };
 }
 

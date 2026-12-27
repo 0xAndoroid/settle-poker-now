@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type FormEvent } from 'react';
 import type { ConfirmFn } from '@/hooks/useConfirmDialog';
 import { useFocusReturn } from '@/hooks/useFocusReturn';
 import { errorMessage } from '@/lib/errors';
+import { LiveStorageError } from '@/lib/liveStorage';
 import {
   hasLivePlayerNameConflict,
   matchesLossOffer,
@@ -138,6 +139,10 @@ export function LivePlayersPanel({
     setSendingLossPlayerId(summary.playerId);
     try {
       await onAddEntry(payment);
+    } catch (err) {
+      if (!(err instanceof LiveStorageError)) {
+        onError(errorMessage(err));
+      }
     } finally {
       setSendingLossPlayerId(null);
     }
@@ -179,8 +184,10 @@ export function LivePlayersPanel({
               onCloseEntry={onCloseEntry}
               onAddEntry={onAddEntry}
               onRename={(next) => rename(playerId, next)}
-              onMakeHost={() => void onUpdatePlayer(playerId, { isHost: true })}
-              onUndo={(entryId) => void onVoidEntry(entryId, 'voided from player panel')}
+              onMakeHost={() => void onUpdatePlayer(playerId, { isHost: true }).catch(() => undefined)}
+              onUndo={(entryId) =>
+                void onVoidEntry(entryId, 'voided from player panel').catch(() => undefined)
+              }
             />
           );
         })}

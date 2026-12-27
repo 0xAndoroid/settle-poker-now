@@ -104,22 +104,27 @@ export function PersistentGameView({
 
   const handleSavePaymentDetails = useCallback(
     async ({ player, venmoUsername, zelleHandle }: PaymentDetailsResult) => {
-      setDetails((current) => ({ ...current, open: false }));
-      setIdentity(player);
       const existing = paymentMethodsByPlayerId.get(player.playerId);
       if (
         (existing?.venmoUsername ?? null) === venmoUsername &&
         (existing?.zelleHandle ?? null) === zelleHandle
       ) {
-        return;
+        setIdentity(player);
+        setDetails((current) => ({ ...current, open: false }));
+        return { ok: true as const };
       }
-      const saved = await savePaymentMethods({
+      const outcome = await savePaymentMethods({
         playerId: player.playerId,
         venmoUsername,
         zelleHandle,
         actorLabel: player.nickname,
       });
-      if (saved) pushToast('Saved');
+      if (outcome.ok) {
+        setIdentity(player);
+        setDetails((current) => ({ ...current, open: false }));
+        pushToast('Saved');
+      }
+      return outcome;
     },
     [paymentMethodsByPlayerId, pushToast, savePaymentMethods, setIdentity]
   );
@@ -258,7 +263,7 @@ export function PersistentGameView({
           paymentMethodsByPlayerId={paymentMethodsByPlayerId}
           initialPlayerId={identity.playerId}
           onClose={() => setDetails((current) => ({ ...current, open: false }))}
-          onSave={(result) => void handleSavePaymentDetails(result)}
+          onSave={handleSavePaymentDetails}
         />
       )}
     </Page>

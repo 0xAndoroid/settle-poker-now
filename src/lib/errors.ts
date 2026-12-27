@@ -1,8 +1,12 @@
-import { ApiError } from './apiClient';
+import { ApiError, RequestTimeoutError } from './apiClient';
 
 /** fetch() rejects with a TypeError when no answer came back at all. */
 export function isConnectionError(err: unknown): boolean {
   return err instanceof TypeError;
+}
+
+export function isTimeoutError(err: unknown): boolean {
+  return err instanceof RequestTimeoutError;
 }
 
 export function connectionProblem(): string {

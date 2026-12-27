@@ -3,9 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { useLiveGame } from './useLiveGame';
 import { projectPending, useLiveOutbox } from './useLiveOutbox';
+import { REQUEST_TIMEOUT_MS } from '@/lib/apiClient';
 import * as storage from '@/lib/liveStorage';
 import { deriveLiveBankSummary, deriveLivePlayerSummaries } from '@/lib/liveProjection';
-import { resolvedIds, resolveOutboxRequest, type LiveOutboxItem } from '@/lib/liveStorage';
+import {
+  STORAGE_UNAVAILABLE_MESSAGE,
+  resolvedIds,
+  resolveOutboxRequest,
+  type LiveOutboxItem,
+} from '@/lib/liveStorage';
+import { countBlockedPending, describeLiveSync } from '@/lib/liveSync';
 import type { LiveEntry, LiveGameSnapshot } from '@/lib/types';
 
 const now = 1_700_000_000_000;
@@ -531,6 +538,184 @@ describe('useLiveOutbox bounded retries and backoff', () => {
       expect(harness.getOutbox().failedItems).toHaveLength(0);
     } finally {
       harness.cleanup();
+    }
+  });
+
+  it('surfaces rejected add_player and dependent add_entry in failedItems and notifies onError', async () => {
+    const errors: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Someone at the table has that name already.' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const addPlayer: LiveOutboxItem = {
+      clientEventId: 'add1',
+      gameId: 'live1',
+      request: { kind: 'add_player', body: { name: 'Sam' } },
+      createdAt: now,
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const buyIn: LiveOutboxItem = {
+      clientEventId: 'buy1',
+      gameId: 'live1',
+      request: {
+        kind: 'add_entry',
+        body: { playerId: 'pending_add1', entryType: 'buy_in', amountCents: 5_000 },
+      },
+      createdAt: now + 1,
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([addPlayer, buyIn], (msg) => errors.push(msg));
+    try {
+      await harness.render();
+      expect(harness.rows[0]?.status).toBe('rejected');
+      expect(harness.rows[1]?.status).toBe('rejected');
+      expect(harness.getOutbox().failedItems.map((item) => item.clientEventId)).toEqual([
+        'add1',
+        'buy1',
+      ]);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('1 dependent change');
+      expect(harness.rows[1]?.lastError).toContain('Depends on a change that was not saved');
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('reports blocked queue in describeLiveSync on first-attempt terminal 423 followed by newer change', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Live game is finalized.' }), {
+        status: 423,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const first: LiveOutboxItem = {
+      ...outboxItem('first423', 5_000),
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([first]);
+    try {
+      await harness.render();
+      expect(harness.rows[0]?.status).toBe('failed');
+      expect(harness.rows[0]?.attempts).toBe(1);
+      await act(async () => {
+        await harness.getOutbox().queue({
+          kind: 'add_entry',
+          body: { playerId: 'kevin', entryType: 'buy_in', amountCents: 2_000 },
+        });
+      });
+      const outbox = harness.getOutbox();
+      expect(countBlockedPending(outbox.items)).toBe(1);
+      expect(
+        describeLiveSync({
+          syncState: outbox.syncState,
+          pendingCount: outbox.pendingCount,
+          outboxItems: outbox.items,
+          stateError: null,
+          storageError: outbox.storageError,
+        })
+      ).toEqual({
+        label: 'Not saved: 1 change failed, 1 waiting',
+        tone: 'red',
+      });
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it('aborts hung outbox and poll requests on timeout and releases flushingRef and abortRef', async () => {
+    vi.useFakeTimers();
+    const errors: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>((_input, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const pending: LiveOutboxItem = {
+      ...outboxItem('stalled1', 5_000),
+      attempts: 0,
+      status: 'pending',
+      lastError: null,
+      nextRetryAt: null,
+    };
+    const harness = setupOutboxHarness([pending], (msg) => errors.push(msg));
+    try {
+      await harness.render();
+      expect(harness.rows[0]?.status).toBe('syncing');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      });
+      expect(harness.rows[0]?.status).toBe('error');
+      expect(harness.rows[0]?.lastError).toContain('The server took too long to respond.');
+      expect(errors[0]).toContain('Your change is saved on this device');
+
+      // flushingRef must be released so an explicit retry immediately fires a new fetch.
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ game: snapshot([entry('stalled1', 'kevin', 5_000)]) })
+      );
+      await act(async () => {
+        await harness.getOutbox().retryItem('stalled1');
+      });
+      expect(harness.rows[0]?.status).toBe('synced');
+    } finally {
+      vi.useRealTimers();
+      harness.cleanup();
+    }
+  });
+
+  it('surfaces a clear error via onError when IndexedDB rejects with QuotaExceededError', async () => {
+    const errors: string[] = [];
+    const root = createRoot(document.createElement('div'));
+    let live!: ReturnType<typeof useLiveGame>;
+    function Host() {
+      live = useLiveGame('live1', { onError: (msg) => errors.push(msg) });
+      return null;
+    }
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ game: snapshot([]) })));
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: Partial<IDBOpenDBRequest> = {};
+        queueMicrotask(() => {
+          Object.defineProperty(req, 'error', {
+            value: new DOMException('Quota exceeded', 'QuotaExceededError'),
+          });
+          req.onerror?.call(req as IDBOpenDBRequest, new Event('error'));
+        });
+        return req as IDBOpenDBRequest;
+      },
+    });
+    try {
+      await act(async () => root.render(createElement(Host)));
+      let caught: unknown;
+      await act(async () => {
+        try {
+          await live.voidEntry('e1', 'undo');
+        } catch (err) {
+          caught = err;
+        }
+      });
+      expect(caught).toBeInstanceOf(storage.LiveStorageError);
+      expect(errors).toContain(STORAGE_UNAVAILABLE_MESSAGE);
+      expect(live.storageError).toBe(STORAGE_UNAVAILABLE_MESSAGE);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
     }
   });
 });

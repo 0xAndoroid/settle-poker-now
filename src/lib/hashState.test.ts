@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHash, encodeHash, type HashState } from './hashState';
+import { decodeHash, decodeHashResult, encodeHash, type HashState } from './hashState';
 
 describe('hashState', () => {
   it('defaults a malformed balancing field without losing the rest of the hash', () => {
@@ -106,7 +106,13 @@ describe('hashState', () => {
     ]);
   });
 
-  it('returns empty state for invalid hash', () => {
+  it('flags non-empty invalid hashes as corrupted while returning empty state', () => {
+    expect(decodeHashResult('')).toMatchObject({ corrupted: false, state: { gameId: null } });
+    const invalid = decodeHashResult('#invalid!!!');
+    expect(invalid.corrupted).toBe(true);
+    expect(invalid.state.gameId).toBeNull();
+    expect(invalid.state.adjustments).toEqual([]);
+
     const decoded = decodeHash('not-base64-not-json');
     expect(decoded.gameId).toBeNull();
     expect(decoded.adjustments).toEqual([]);

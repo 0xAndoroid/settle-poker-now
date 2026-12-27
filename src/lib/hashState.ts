@@ -92,13 +92,22 @@ export function encodeHash(state: HashState): string {
   return toBase64Url(JSON.stringify(payload));
 }
 
-export function decodeHash(hash: string): HashState {
+export interface HashDecodeResult {
+  state: HashState;
+  corrupted: boolean;
+}
+
+export function decodeHashResult(hash: string): HashDecodeResult {
   const raw = hash.replace(/^#/, '').trim();
-  if (!raw) return { ...EMPTY };
+  if (!raw) return { state: { ...EMPTY }, corrupted: false };
 
   try {
     const json = fromBase64Url(raw);
-    const parsed = JSON.parse(json) as {
+    const parsedUnknown: unknown = JSON.parse(json);
+    if (typeof parsedUnknown !== 'object' || parsedUnknown === null || Array.isArray(parsedUnknown)) {
+      return { state: { ...EMPTY }, corrupted: true };
+    }
+    const parsed = parsedUnknown as {
       g?: string | null;
       a?: { i: string; f: string; t: string; c: number }[];
       iso?: { p: string; c: string }[];
@@ -109,7 +118,7 @@ export function decodeHash(hash: string): HashState {
       r?: unknown;
     };
 
-    const adjustments: Adjustment[] = (parsed.a ?? [])
+    const adjustments: Adjustment[] = (Array.isArray(parsed.a) ? parsed.a : [])
       .filter(
         (row) =>
           typeof row.i === 'string' &&
@@ -124,11 +133,11 @@ export function decodeHash(hash: string): HashState {
         amountCents: Math.trunc(row.c),
       }));
 
-    const isolations: IsolationRule[] = (parsed.iso ?? [])
+    const isolations: IsolationRule[] = (Array.isArray(parsed.iso) ? parsed.iso : [])
       .filter((row) => typeof row.p === 'string' && typeof row.c === 'string')
       .map((row) => ({ playerId: row.p, counterpartId: row.c }));
 
-    const aliases: AliasRule[] = (parsed.al ?? [])
+    const aliases: AliasRule[] = (Array.isArray(parsed.al) ? parsed.al : [])
       .filter(
         (row) =>
           typeof row.p === 'string' &&
@@ -137,7 +146,7 @@ export function decodeHash(hash: string): HashState {
       )
       .map((row) => ({ playerId: row.p, aliasToPlayerId: row.t }));
 
-    const paymentPreferences: PaymentPreference[] = (parsed.pp ?? [])
+    const paymentPreferences: PaymentPreference[] = (Array.isArray(parsed.pp) ? parsed.pp : [])
       .filter(
         (row) =>
           typeof row.p === 'string' &&
@@ -156,23 +165,34 @@ export function decodeHash(hash: string): HashState {
     }
 
     return {
-      gameId: typeof parsed.g === 'string' ? parsed.g : null,
-      adjustments,
-      isolations,
-      aliases,
-      paymentPreferences,
-      unitOverride,
-      ledgerBalancing,
-      ...(parsed.r === false ? { roundToDollars: false } : {}),
+      state: {
+        gameId: typeof parsed.g === 'string' ? parsed.g : null,
+        adjustments,
+        isolations,
+        aliases,
+        paymentPreferences,
+        unitOverride,
+        ledgerBalancing,
+        ...(parsed.r === false ? { roundToDollars: false } : {}),
+      },
+      corrupted: false,
     };
   } catch {
-    return { ...EMPTY };
+    return { state: { ...EMPTY }, corrupted: true };
   }
 }
 
+export function decodeHash(hash: string): HashState {
+  return decodeHashResult(hash).state;
+}
+
+export function readHashResultFromLocation(): HashDecodeResult {
+  if (typeof window === 'undefined') return { state: { ...EMPTY }, corrupted: false };
+  return decodeHashResult(window.location.hash);
+}
+
 export function readHashFromLocation(): HashState {
-  if (typeof window === 'undefined') return { ...EMPTY };
-  return decodeHash(window.location.hash);
+  return readHashResultFromLocation().state;
 }
 
 export function writeHashToLocation(state: HashState): void {

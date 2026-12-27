@@ -1,5 +1,5 @@
 import type { LiveOutboxRequest } from './liveApiClient';
-import type { LiveGameSnapshot } from './types';
+import type { IsolationRule, LiveGameSnapshot } from './types';
 
 export const MAX_OUTBOX_ATTEMPTS = 5;
 const BASE_OUTBOX_BACKOFF_MS = 2_000;
@@ -182,12 +182,36 @@ function hasIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined';
 }
 
+export const STORAGE_UNAVAILABLE_MESSAGE =
+  'Could not save locally because browser storage is unavailable or full. Free up storage or exit private browsing and try again.';
+
+export class LiveStorageError extends Error {
+  constructor(
+    message = STORAGE_UNAVAILABLE_MESSAGE,
+    public readonly cause?: unknown
+  ) {
+    super(message);
+    this.name = 'LiveStorageError';
+  }
+}
+
+function toStorageError(err: unknown): LiveStorageError {
+  if (err instanceof LiveStorageError) return err;
+  return new LiveStorageError(STORAGE_UNAVAILABLE_MESSAGE, err);
+}
+
 function openDb(): Promise<IDBDatabase> {
   if (!hasIndexedDb()) {
-    return Promise.reject(new Error('IndexedDB is not available.'));
+    return Promise.reject(new LiveStorageError());
   }
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      reject(toStorageError(err));
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(SNAPSHOT_STORE)) {
@@ -202,7 +226,8 @@ function openDb(): Promise<IDBDatabase> {
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Could not open IndexedDB.'));
+    req.onerror = () => reject(toStorageError(req.error));
+    req.onblocked = () => reject(new LiveStorageError());
   });
 }
 
@@ -213,24 +238,35 @@ async function tx<T>(
 ): Promise<T | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, mode);
-    const store = transaction.objectStore(storeName);
-    const req = fn(store);
-    let result: T | undefined;
-    if (req) {
-      req.onsuccess = () => {
-        result = req.result;
+    let settled = false;
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      db.close();
+      reject(toStorageError(err));
+    };
+    try {
+      const transaction = db.transaction(storeName, mode);
+      const store = transaction.objectStore(storeName);
+      const req = fn(store);
+      let result: T | undefined;
+      if (req) {
+        req.onsuccess = () => {
+          result = req.result;
+        };
+        req.onerror = () => fail(req.error);
+      }
+      transaction.oncomplete = () => {
+        if (settled) return;
+        settled = true;
+        db.close();
+        resolve(result);
       };
-      req.onerror = () => reject(req.error);
+      transaction.onerror = () => fail(transaction.error);
+      transaction.onabort = () => fail(transaction.error);
+    } catch (err) {
+      fail(err);
     }
-    transaction.oncomplete = () => {
-      db.close();
-      resolve(result);
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
-    };
   });
 }
 
@@ -280,11 +316,15 @@ export async function listLiveOutboxItems(
       );
       resolve(rows);
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(toStorageError(req.error));
     transaction.oncomplete = () => db.close();
     transaction.onerror = () => {
       db.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
+      reject(toStorageError(transaction.error));
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(toStorageError(transaction.error));
     };
   });
 }
@@ -309,14 +349,18 @@ export async function updateLiveOutboxItem(
       if (!existing) return;
       store.put({ ...existing, ...patch });
     };
-    getReq.onerror = () => reject(getReq.error);
+    getReq.onerror = () => reject(toStorageError(getReq.error));
     transaction.oncomplete = () => {
       db.close();
       resolve();
     };
     transaction.onerror = () => {
       db.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
+      reject(toStorageError(transaction.error));
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(toStorageError(transaction.error));
     };
   });
 }
@@ -338,7 +382,11 @@ export async function deleteLiveOutboxItemsByIds(
     };
     transaction.onerror = () => {
       db.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
+      reject(toStorageError(transaction.error));
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(toStorageError(transaction.error));
     };
   });
 }
@@ -357,20 +405,87 @@ export async function deleteLiveOutboxItems(gameId: string): Promise<void> {
       cursor.delete();
       cursor.continue();
     };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => reject(toStorageError(req.error));
     transaction.oncomplete = () => {
       db.close();
       resolve();
     };
     transaction.onerror = () => {
       db.close();
-      reject(transaction.error ?? new Error('IndexedDB transaction failed.'));
+      reject(toStorageError(transaction.error));
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(toStorageError(transaction.error));
     };
   });
 }
 
 export async function clearLiveGameLocalState(gameId: string): Promise<void> {
   await Promise.all([deleteCachedLiveSnapshot(gameId), deleteLiveOutboxItems(gameId)]);
+}
+
+export interface LiveLocalPrefs {
+  roundToDollars: boolean;
+  isolations: IsolationRule[];
+}
+
+const DEFAULT_LIVE_LOCAL_PREFS: LiveLocalPrefs = {
+  roundToDollars: true,
+  isolations: [],
+};
+
+function livePrefsKey(gameId: string): string {
+  return `spn-live-prefs:${gameId}`;
+}
+
+export function loadLiveLocalPrefs(gameId: string): LiveLocalPrefs {
+  if (typeof window === 'undefined') return { ...DEFAULT_LIVE_LOCAL_PREFS, isolations: [] };
+  try {
+    const raw = window.localStorage.getItem(livePrefsKey(gameId));
+    if (!raw) return { ...DEFAULT_LIVE_LOCAL_PREFS, isolations: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...DEFAULT_LIVE_LOCAL_PREFS, isolations: [] };
+    }
+    const obj = parsed as { roundToDollars?: unknown; isolations?: unknown };
+    const roundToDollars = obj.roundToDollars !== false;
+    const isolations: IsolationRule[] = Array.isArray(obj.isolations)
+      ? obj.isolations.filter(
+          (row): row is IsolationRule =>
+            Boolean(row) &&
+            typeof row === 'object' &&
+            typeof (row as IsolationRule).playerId === 'string' &&
+            typeof (row as IsolationRule).counterpartId === 'string'
+        )
+      : [];
+    return { roundToDollars, isolations };
+  } catch {
+    return { ...DEFAULT_LIVE_LOCAL_PREFS, isolations: [] };
+  }
+}
+
+export function saveLiveLocalPrefs(gameId: string, prefs: LiveLocalPrefs): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    if (prefs.roundToDollars && prefs.isolations.length === 0) {
+      window.localStorage.removeItem(livePrefsKey(gameId));
+    } else {
+      window.localStorage.setItem(livePrefsKey(gameId), JSON.stringify(prefs));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearLiveLocalPrefs(gameId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(livePrefsKey(gameId));
+  } catch {
+    // Ignore cleanup errors when browser storage is blocked.
+  }
 }
 
 export function newClientEventId(): string {

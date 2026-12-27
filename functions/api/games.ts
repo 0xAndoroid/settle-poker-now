@@ -7,7 +7,7 @@
  */
 
 import type { LedgerUnit, UnitProvenance } from '../../src/lib/types';
-import { parseLedgerCsv } from '../../src/lib/csv';
+import { LedgerParseError, parseLedgerCsv } from '../../src/lib/csv';
 import { extractGameId } from '../../src/lib/pokernow';
 import { parseLedgerBalancing } from '../../src/lib/ledgerBalancing';
 import { createGameFinalized } from '../lib/db';
@@ -211,11 +211,7 @@ async function fetchLedger(
       };
     }
     const demoCsv = await demo.text();
-    return {
-      ok: true,
-      ledger: parseLedgerCsv(demoCsv, { unit: unitOverride ?? 'cents' }),
-      provenance: unitOverride ? unitProvenance : 'header',
-    };
+    return parseUpstreamLedger(demoCsv, { unit: unitOverride ?? 'cents' }, unitOverride ? unitProvenance : 'header');
   }
 
   const [csvResult, centsMode] = await Promise.all([
@@ -229,11 +225,21 @@ async function fetchLedger(
         response: errorResponse(404, 'PokerNow does not have this game.'),
       };
     }
+    if (csvResult.status === 504) {
+      return {
+        ok: false,
+        response: errorResponse(
+          504,
+          'PokerNow took too long to respond. Your local edits are still here—try again in a minute.'
+        ),
+      };
+    }
+    const status = csvResult.status >= 500 ? csvResult.status : 502;
     return {
       ok: false,
       response: errorResponse(
-        csvResult.status,
-        `Couldn’t reach PokerNow (HTTP ${csvResult.status}). ${csvResult.errorBody?.slice(0, 240) ?? ''}`
+        status,
+        `Couldn’t reach PokerNow (HTTP ${csvResult.status}). Your local edits are still here—try again in a minute.`
       ),
     };
   }
@@ -242,15 +248,32 @@ async function fetchLedger(
 
   const unit = unitOverride ?? unitFromHeader;
   if (unit) {
+    return parseUpstreamLedger(csvResult.csv, { unit }, unitOverride ? unitProvenance : 'header');
+  }
+  return parseUpstreamLedger(csvResult.csv, {}, 'heuristic');
+}
+
+function parseUpstreamLedger(
+  csv: string,
+  options: Parameters<typeof parseLedgerCsv>[1],
+  provenance: UnitProvenance
+): FetchOk | FetchErr {
+  try {
     return {
       ok: true,
-      ledger: parseLedgerCsv(csvResult.csv, { unit }),
-      provenance: unitOverride ? unitProvenance : 'header',
+      ledger: parseLedgerCsv(csv, options),
+      provenance,
     };
+  } catch (err) {
+    if (err instanceof LedgerParseError) {
+      return {
+        ok: false,
+        response: errorResponse(
+          502,
+          'PokerNow sent a ledger we couldn’t read. Your local edits are still here—try again in a minute.'
+        ),
+      };
+    }
+    throw err;
   }
-  return {
-    ok: true,
-    ledger: parseLedgerCsv(csvResult.csv),
-    provenance: 'heuristic',
-  };
 }

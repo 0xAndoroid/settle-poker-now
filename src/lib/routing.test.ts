@@ -6,10 +6,9 @@ describe('parseRoute', () => {
     expect(parseRoute('/')).toEqual({ kind: 'home' });
   });
 
-  it('returns home for unknown paths', () => {
+  it('returns home for unrelated paths', () => {
     expect(parseRoute('/about')).toEqual({ kind: 'home' });
     expect(parseRoute('/anything-else/at-all')).toEqual({ kind: 'home' });
-    expect(parseRoute('/g/')).toEqual({ kind: 'home' });
   });
 
   it('extracts a 6–16 char alphanumeric game id', () => {
@@ -28,10 +27,16 @@ describe('parseRoute', () => {
     });
   });
 
-  it('rejects invalid characters in game id', () => {
-    expect(parseRoute('/g/foo bar')).toEqual({ kind: 'home' });
-    expect(parseRoute('/g/has-dashes')).toEqual({ kind: 'home' });
-    expect(parseRoute('/g/x')).toEqual({ kind: 'home' });
+  it('marks truncated or punctuation-suffixed /g/ and /live/ URLs as invalid links', () => {
+    expect(parseRoute('/g/')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/g/abc')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/g/abc12345.')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/g/foo bar')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/g/has-dashes')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/g/x')).toEqual({ kind: 'invalid', what: 'game' });
+    expect(parseRoute('/live/')).toEqual({ kind: 'invalid', what: 'table' });
+    expect(parseRoute('/live/short')).toEqual({ kind: 'invalid', what: 'table' });
+    expect(parseRoute('/live/abc12345.')).toEqual({ kind: 'invalid', what: 'table' });
   });
 });
 

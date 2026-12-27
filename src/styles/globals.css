@@ -1180,6 +1180,10 @@
   .dot-icon[data-tone='red'] {
     background: var(--red-mark);
   }
+  .dot-icon[data-tone='orange'] {
+    background: var(--orange-mark);
+    color: var(--on-danger);
+  }
 
   .skeleton {
     position: relative;

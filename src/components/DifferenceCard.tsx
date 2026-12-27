@@ -57,9 +57,9 @@ export function DifferenceCard({
         value={value.method}
         disabled={disabled}
         onChange={(method) =>
-          void onChange(
-            method === 'player' ? { method, playerId: rows[0]!.playerId } : { method }
-          )
+          void Promise.resolve(
+            onChange(method === 'player' ? { method, playerId: rows[0]!.playerId } : { method })
+          ).catch(() => undefined)
         }
       />
       {value.method === 'player' && (
@@ -68,7 +68,9 @@ export function DifferenceCard({
           label="Player"
           value={chosen ? value.playerId : ''}
           onChange={(playerId) => {
-            if (playerId) void onChange({ method: 'player', playerId });
+            if (playerId) {
+              void Promise.resolve(onChange({ method: 'player', playerId })).catch(() => undefined);
+            }
           }}
           options={rows.map((row) => ({ value: row.playerId, label: row.nickname }))}
           empty="Choose a player"

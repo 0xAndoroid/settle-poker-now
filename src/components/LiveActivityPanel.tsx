@@ -45,7 +45,7 @@ export function LiveActivityPanel({
       undoneAt: entry.voidedAt,
       onUndo:
         entry.voidedAt === null && !entry.id.startsWith('pending_')
-          ? () => void onVoidEntry(entry.id, 'voided from activity')
+          ? () => void onVoidEntry(entry.id, 'voided from activity').catch(() => undefined)
           : undefined,
     })),
     ...snapshot.chipCheckpoints.map((checkpoint) => ({

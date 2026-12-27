@@ -46,6 +46,9 @@ export function LiveRulesPanel({ snapshot, ids, isolations, onChange }: LiveRule
       {isolations.length === 0 && (
         <p className="mt-1 text-muted">{ONE_PERSON_ONLY}</p>
       )}
+      <p className="caption mt-1">
+        Saved on this device only. These rules apply when you finish the game from here.
+      </p>
       <ul className="rows mt-1">
         {isolations.map((rule) => (
           <li key={rule.playerId} className="row flex items-center justify-between gap-3">

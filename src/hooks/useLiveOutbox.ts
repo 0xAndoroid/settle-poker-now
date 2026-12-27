@@ -6,7 +6,9 @@ import {
   type LiveOutboxRequest,
 } from '@/lib/liveApiClient';
 import {
+  LiveStorageError,
   MAX_OUTBOX_ATTEMPTS,
+  STORAGE_UNAVAILABLE_MESSAGE,
   deleteLiveOutboxItemsByIds,
   findDependentEventIds,
   isAutoRetryable,
@@ -25,6 +27,7 @@ import {
 } from '@/lib/liveStorage';
 import { matchesLossOffer } from '@/lib/livePlayers';
 import { deriveLiveBankSummary, deriveLivePlayerSummaries, latestBuyInId } from '@/lib/liveProjection';
+import { count } from '@/lib/money';
 import type { LiveChipCheckpoint, LiveEntry, LiveEntryInput, LiveGameSnapshot, LivePlayer } from '@/lib/types';
 
 export type LiveSyncState = 'online' | 'syncing' | 'offline' | 'unsynced' | 'error';
@@ -50,6 +53,7 @@ export function useLiveOutbox(
   failedItems: LiveOutboxItem[];
   pendingCount: number;
   syncState: LiveSyncState;
+  storageError: string | null;
   reload: () => Promise<void>;
   queue: (request: LiveOutboxRequest) => Promise<void>;
   flush: (opts?: FlushOptions) => Promise<void>;
@@ -59,13 +63,28 @@ export function useLiveOutbox(
   const [items, setItems] = useState<LiveOutboxItem[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const flushingRef = useRef(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
+  const reportStorageError = useCallback((err: unknown): LiveStorageError => {
+    const storageErr =
+      err instanceof LiveStorageError ? err : new LiveStorageError(STORAGE_UNAVAILABLE_MESSAGE, err);
+    setStorageError(storageErr.message);
+    optionsRef.current.onError?.(storageErr.message);
+    return storageErr;
+  }, []);
+
   const reload = useCallback(async () => {
-    const rows = await listLiveOutboxItems(gameId);
-    setItems(rows);
+    try {
+      const rows = await listLiveOutboxItems(gameId);
+      setItems(rows);
+      setStorageError(null);
+    } catch (err) {
+      const message = err instanceof LiveStorageError ? err.message : STORAGE_UNAVAILABLE_MESSAGE;
+      setStorageError(message);
+    }
   }, [gameId]);
 
   const flush = useCallback(async (opts?: FlushOptions) => {
@@ -77,12 +96,15 @@ export function useLiveOutbox(
     flushingRef.current = true;
     setSyncing(true);
     setLastError(null);
+    const notifiedDependents = new Set<string>();
     try {
       const rows = await listLiveOutboxItems(gameId);
       setItems(rows);
+      setStorageError(null);
       const ids = resolvedIds(rows, optionsRef.current.snapshot);
       const now = Date.now();
-      for (const item of pendingInDependencyOrder(rows)) {
+      const pendingRows = pendingInDependencyOrder(rows);
+      for (const item of pendingRows) {
         const key = `pending_${item.clientEventId}`;
         const saved = ids.get(key);
         if (saved) {
@@ -99,8 +121,13 @@ export function useLiveOutbox(
           await updateLiveOutboxItem(item.clientEventId, {
             status: 'rejected',
             nextRetryAt: null,
-            lastError: 'It depends on a change that was not saved.',
+            lastError: 'Depends on a change that was not saved. Re-enter if still needed.',
           });
+          if (!notifiedDependents.has(item.clientEventId)) {
+            optionsRef.current.onError?.(
+              'Could not save a dependent change because the table changed. Review and re-enter if still needed.'
+            );
+          }
           await reload();
           continue;
         }
@@ -151,7 +178,17 @@ export function useLiveOutbox(
           const exhausted = !rejected && !terminal && nextAttempts >= MAX_OUTBOX_ATTEMPTS;
           const failed = terminal || exhausted;
           if (rejected) rejectDependencies(ids, item);
+          const dependentIds = rejected
+            ? findDependentEventIds(pendingRows, item.clientEventId).filter(
+                (id) => id !== item.clientEventId
+              )
+            : [];
+          for (const id of dependentIds) notifiedDependents.add(id);
           const message = errorMessage(err, 'It could not be saved.');
+          const toastMessage =
+            dependentIds.length > 0
+              ? `Could not save this change and ${count(dependentIds.length, 'dependent change')} because the table changed. Review and re-enter if still needed.`
+              : message;
           const nextStatus: LiveOutboxStatus = rejected
             ? 'rejected'
             : failed
@@ -168,12 +205,19 @@ export function useLiveOutbox(
           const suppressToast =
             isConnectionError(err) || (opts?.background === true && item.lastError === message);
           if (!suppressToast) {
-            optionsRef.current.onError?.(message);
+            optionsRef.current.onError?.(toastMessage);
           }
           if (!rejected) break;
         } finally {
           await reload();
         }
+      }
+    } catch (err) {
+      if (err instanceof LiveStorageError) {
+        setStorageError(err.message);
+        if (!opts?.background) optionsRef.current.onError?.(err.message);
+      } else {
+        throw err;
       }
     } finally {
       flushingRef.current = false;
@@ -186,7 +230,13 @@ export function useLiveOutbox(
       if (isFinalCashout(request) && request.body.finalBuyInId === undefined) {
         const snapshot = optionsRef.current.snapshot;
         if (!snapshot) throw new Error('Wait until the table has loaded, then cash out.');
-        const projected = projectPending(snapshot, await listLiveOutboxItems(gameId));
+        let existing: LiveOutboxItem[];
+        try {
+          existing = await listLiveOutboxItems(gameId);
+        } catch (err) {
+          throw reportStorageError(err);
+        }
+        const projected = projectPending(snapshot, existing);
         const finalBuyInId = latestBuyInId(projected.entries, request.body.playerId);
         request = { ...request };
         request.body = { ...request.body, finalBuyInId };
@@ -202,40 +252,57 @@ export function useLiveOutbox(
         lastError: null,
         nextRetryAt: null,
       };
-      await putLiveOutboxItem(item);
+      try {
+        await putLiveOutboxItem(item);
+        setStorageError(null);
+      } catch (err) {
+        throw reportStorageError(err);
+      }
       await reload();
       optionsRef.current.broadcast?.();
       void flush();
     },
-    [flush, gameId, reload]
+    [flush, gameId, reload, reportStorageError]
   );
 
   const retryItem = useCallback(
     async (clientEventId: string) => {
-      await updateLiveOutboxItem(clientEventId, {
-        status: 'pending',
-        attempts: 0,
-        nextRetryAt: null,
-        lastError: null,
-      });
+      try {
+        await updateLiveOutboxItem(clientEventId, {
+          status: 'pending',
+          attempts: 0,
+          nextRetryAt: null,
+          lastError: null,
+        });
+        setStorageError(null);
+      } catch (err) {
+        reportStorageError(err);
+        return;
+      }
       setLastError(null);
       await reload();
       optionsRef.current.broadcast?.();
       await flush({ ignoreBackoff: true });
     },
-    [flush, reload]
+    [flush, reload, reportStorageError]
   );
 
   const discardItem = useCallback(
     async (clientEventId: string) => {
-      const rows = await listLiveOutboxItems(gameId);
-      const idsToDelete = findDependentEventIds(rows, clientEventId);
-      await deleteLiveOutboxItemsByIds(idsToDelete);
+      try {
+        const rows = await listLiveOutboxItems(gameId);
+        const idsToDelete = findDependentEventIds(rows, clientEventId);
+        await deleteLiveOutboxItemsByIds(idsToDelete);
+        setStorageError(null);
+      } catch (err) {
+        reportStorageError(err);
+        return;
+      }
       setLastError(null);
       await reload();
       optionsRef.current.broadcast?.();
     },
-    [gameId, reload]
+    [gameId, reload, reportStorageError]
   );
 
   const waitingForSnapshot = options.snapshot === null;
@@ -253,7 +320,10 @@ export function useLiveOutbox(
   }, [flush]);
 
   const failedItems = items.filter(
-    (item) => item.status === 'failed' || (item.status === 'error' && item.attempts >= MAX_OUTBOX_ATTEMPTS)
+    (item) =>
+      item.status === 'failed' ||
+      item.status === 'rejected' ||
+      (item.status === 'error' && item.attempts >= MAX_OUTBOX_ATTEMPTS)
   );
   const pendingCount = items.filter(isPending).length;
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -261,13 +331,24 @@ export function useLiveOutbox(
     ? 'offline'
     : syncing
       ? 'syncing'
-      : lastError || failedItems.length > 0 || items.some((item) => item.status === 'rejected')
+      : storageError || lastError || failedItems.length > 0
         ? 'error'
         : pendingCount > 0
           ? 'unsynced'
           : 'online';
 
-  return { items, failedItems, pendingCount, syncState, reload, queue, flush, retryItem, discardItem };
+  return {
+    items,
+    failedItems,
+    pendingCount,
+    syncState,
+    storageError,
+    reload,
+    queue,
+    flush,
+    retryItem,
+    discardItem,
+  };
 }
 
 function isFinalCashout(

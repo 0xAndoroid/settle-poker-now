@@ -1,7 +1,20 @@
-
-import type { ConfirmedPayment, LedgerBalancing, LedgerUnit, PaymentPreference, PersistedGameSnapshot, UnitProvenance } from './types';
+import type {
+  ConfirmedPayment,
+  LedgerBalancing,
+  LedgerUnit,
+  PaymentPreference,
+  PersistedGameSnapshot,
+  UnitProvenance,
+} from './types';
 
 const ACTOR_HEADER = 'X-Actor-Label';
+export const REQUEST_TIMEOUT_MS = 15_000;
+
+const READ_TIMEOUT_MESSAGE = 'The server took too long to respond.';
+const WRITE_TIMEOUT_MESSAGE =
+  'The server took too long to respond. Check if it went through before trying again.';
+
+const HTML_LIKE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<title\b|<[a-z][a-z0-9-]*[\s>])/i;
 
 export class ApiError extends Error {
   constructor(
@@ -13,13 +26,104 @@ export class ApiError extends Error {
   }
 }
 
-export async function readErrorBody(res: Response): Promise<string> {
-  const body = await res.text().catch(() => res.statusText);
+export class RequestTimeoutError extends Error {
+  constructor(message = READ_TIMEOUT_MESSAGE) {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export function unexpectedResponseMessage(status: number): string {
+  return `The server returned an unexpected response (HTTP ${status}). Nothing was lost—try again in a moment.`;
+}
+
+export async function runWithTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    timeoutMessage?: string;
+  } = {}
+): Promise<T> {
+  const {
+    signal: callerSignal,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    timeoutMessage = READ_TIMEOUT_MESSAGE,
+  } = options;
+  const ctrl = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => ctrl.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      ctrl.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+
   try {
-    const json = JSON.parse(body) as { error?: string };
-    if (typeof json.error === 'string') return json.error;
-  } catch {}
-  return body || res.statusText;
+    return await run(ctrl.signal);
+  } catch (err) {
+    if (timedOut) throw new RequestTimeoutError(timeoutMessage);
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
+}
+
+export async function readErrorBody(res: Response): Promise<string> {
+  const body = await res.text().catch(() => '');
+  const trimmed = body.trim();
+  if (trimmed) {
+    try {
+      const json = JSON.parse(trimmed) as { error?: unknown };
+      if (typeof json?.error === 'string') {
+        const message = json.error.trim();
+        if (message && !HTML_LIKE.test(message)) return message;
+      }
+    } catch {
+      // Non-JSON error bodies (e.g. Cloudflare HTML pages) fall through to a plain message.
+    }
+  }
+  return unexpectedResponseMessage(res.status);
+}
+
+export async function parseJsonResponse<T extends object>(res: Response): Promise<T> {
+  const body = await res.text().catch(() => '');
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new ApiError(res.status, unexpectedResponseMessage(res.status));
+    }
+    return parsed as T;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(res.status, unexpectedResponseMessage(res.status));
+  }
+}
+
+async function fetchGameJson(
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  options: { signal?: AbortSignal; timeoutMessage: string }
+): Promise<PersistedGameSnapshot> {
+  return runWithTimeout(
+    async (signal) => {
+      const res = await fetch(url, { ...init, signal });
+      if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
+      const json = await parseJsonResponse<GameResponse>(res);
+      if (!json.game) throw new ApiError(res.status, unexpectedResponseMessage(res.status));
+      return json.game;
+    },
+    options
+  );
 }
 
 function actorHeaders(actorLabel: string | null): Record<string, string> {
@@ -60,47 +164,47 @@ export async function createFinalizedGame(
   input: CreateFinalizedGameInput,
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch('/api/games', {
-    method: 'POST',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      ...actorHeaders(input.actorLabel ?? null),
+  return fetchGameJson(
+    '/api/games',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...actorHeaders(input.actorLabel ?? null),
+      },
+      body: JSON.stringify({
+        pokernowUrl: input.pokernowUrl,
+        unitOverride: input.unitOverride,
+        unitProvenance: input.unitProvenance,
+        confirmedPayments: input.confirmedPayments,
+        actorLabel: input.actorLabel ?? null,
+        finalize: true,
+        adjustments: input.adjustments,
+        isolations: input.isolations,
+        aliases: input.aliases,
+        paymentPreferences: input.paymentPreferences,
+        roundToDollars: input.roundToDollars !== false,
+        ledgerBalancing: input.ledgerBalancing,
+        note: input.note ?? null,
+      }),
     },
-    body: JSON.stringify({
-      pokernowUrl: input.pokernowUrl,
-      unitOverride: input.unitOverride,
-      unitProvenance: input.unitProvenance,
-      confirmedPayments: input.confirmedPayments,
-      actorLabel: input.actorLabel ?? null,
-      finalize: true,
-      adjustments: input.adjustments,
-      isolations: input.isolations,
-      aliases: input.aliases,
-      paymentPreferences: input.paymentPreferences,
-      roundToDollars: input.roundToDollars !== false,
-      ledgerBalancing: input.ledgerBalancing,
-      note: input.note ?? null,
-    }),
-  });
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  const json = (await res.json()) as GameResponse;
-  return json.game;
+    { signal, timeoutMessage: WRITE_TIMEOUT_MESSAGE }
+  );
 }
 
 export async function fetchPersistentGame(
   id: string,
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch(`/api/games/${encodeURIComponent(id)}`, {
-    method: 'GET',
-    cache: 'no-store',
-    signal,
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  const json = (await res.json()) as GameResponse;
-  return json.game;
+  return fetchGameJson(
+    `/api/games/${encodeURIComponent(id)}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    },
+    { signal, timeoutMessage: READ_TIMEOUT_MESSAGE }
+  );
 }
 
 export async function setPaymentCompleted(
@@ -112,20 +216,18 @@ export async function setPaymentCompleted(
   },
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch(
+  return fetchGameJson(
     `/api/games/${encodeURIComponent(args.gameId)}/payments/${encodeURIComponent(args.paymentId)}`,
     {
       method: 'PATCH',
-      signal,
       headers: {
         'Content-Type': 'application/json',
         ...actorHeaders(args.actorLabel),
       },
       body: JSON.stringify({ completed: args.completed }),
-    }
+    },
+    { signal, timeoutMessage: WRITE_TIMEOUT_MESSAGE }
   );
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  return ((await res.json()) as GameResponse).game;
 }
 
 /**
@@ -142,18 +244,21 @@ export async function finalizeGameRemote(
   },
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch(`/api/games/${encodeURIComponent(args.gameId)}/finalize`, {
-    method: 'POST',
-    signal,
-    headers: {
-      ...actorHeaders(args.actorLabel),
-      ...(args.expectedUpdatedAt === undefined ? {} : { 'X-Game-Updated-At': String(args.expectedUpdatedAt) }),
-      'Content-Type': 'application/json',
+  return fetchGameJson(
+    `/api/games/${encodeURIComponent(args.gameId)}/finalize`,
+    {
+      method: 'POST',
+      headers: {
+        ...actorHeaders(args.actorLabel),
+        ...(args.expectedUpdatedAt === undefined
+          ? {}
+          : { 'X-Game-Updated-At': String(args.expectedUpdatedAt) }),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ confirmedPayments: args.confirmedPayments }),
     },
-    body: JSON.stringify({ confirmedPayments: args.confirmedPayments }),
-  });
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  return ((await res.json()) as GameResponse).game;
+    { signal, timeoutMessage: WRITE_TIMEOUT_MESSAGE }
+  );
 }
 
 export interface PaymentMethodInput {
@@ -177,28 +282,28 @@ export async function setGameNoteRemote(
   args: { gameId: string; note: string | null; actorLabel: string | null },
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch(`/api/games/${encodeURIComponent(args.gameId)}/note`, {
-    method: 'PATCH',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      ...actorHeaders(args.actorLabel),
+  return fetchGameJson(
+    `/api/games/${encodeURIComponent(args.gameId)}/note`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...actorHeaders(args.actorLabel),
+      },
+      body: JSON.stringify({ note: args.note }),
     },
-    body: JSON.stringify({ note: args.note }),
-  });
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  return ((await res.json()) as GameResponse).game;
+    { signal, timeoutMessage: WRITE_TIMEOUT_MESSAGE }
+  );
 }
 
 export async function setPaymentMethodsRemote(
   args: PaymentMethodInput,
   signal?: AbortSignal
 ): Promise<PersistedGameSnapshot> {
-  const res = await fetch(
+  return fetchGameJson(
     `/api/games/${encodeURIComponent(args.gameId)}/players/${encodeURIComponent(args.playerId)}/payment-methods`,
     {
       method: 'POST',
-      signal,
       headers: {
         'Content-Type': 'application/json',
         ...actorHeaders(args.actorLabel),
@@ -207,8 +312,7 @@ export async function setPaymentMethodsRemote(
         venmoUsername: args.venmoUsername,
         zelleHandle: args.zelleHandle,
       }),
-    }
+    },
+    { signal, timeoutMessage: WRITE_TIMEOUT_MESSAGE }
   );
-  if (!res.ok) throw new ApiError(res.status, await readErrorBody(res));
-  return ((await res.json()) as GameResponse).game;
 }
