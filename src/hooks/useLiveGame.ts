@@ -267,7 +267,7 @@ export function useLiveGame(
       }) => {
         if (
           body.checkpointType === 'verify_bank_count' &&
-          state.game?.bankSummary.totalChipBankCents === null
+          projected.game?.bankSummary.totalChipBankCents === null
         ) {
           return Promise.reject(new Error('Set how many chips there are in all first.'));
         }
@@ -275,6 +275,6 @@ export function useLiveGame(
       },
       finalize,
     }),
-    [discardItem, enqueue, failedItems, finalize, items, pendingCount, projected, refresh, retryItem, state, storageError, syncState]
+    [discardItem, enqueue, failedItems, finalize, items, pendingCount, projected, refresh, retryItem, storageError, syncState]
   );
 }

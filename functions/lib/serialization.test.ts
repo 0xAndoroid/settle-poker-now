@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createGameFinalized, finalizeGame, loadGame } from './db';
 import { addLiveEntry, addLivePlayer, createLiveGame, deleteLiveGame, finalizeLiveGame, loadLiveGame,
-  setLiveLedgerBalancing, voidLiveEntry } from './live-db';
+  setLiveLedgerBalancing, updateLivePlayer, voidLiveEntry } from './live-db';
 
 let sql: DatabaseSync;
 beforeEach(() => {
@@ -313,4 +313,26 @@ it('keeps a rebuy active when voiding a subsequent prior payment', async () => {
   expect(saved.players[1].status).toBe('active');
   await add(guest, 'cash_out', 5_000);
   expect((await loadLiveGame(db, gameId))?.playerSummaries[1].cashOutCents).toBe(5_000);
+});
+
+it('keeps a player who received a prior payment at the table', async () => {
+  const { event, guest } = await table();
+  const { players } = await addLivePlayer(db, { ...event(), name: 'Payee' });
+  const payee = players.find((p) => p.name === 'Payee')!.playerId;
+  await addLiveEntry(db, {
+    ...event(), playerId: guest, entryType: 'prior_payment', amountCents: 1_000, toPlayerId: payee,
+  });
+  await expect(updateLivePlayer(db, { ...event(), playerId: payee, status: 'removed' }))
+    .rejects.toMatchObject({ name: 'LiveValidationError' });
+});
+
+it('clears the host when the host leaves the table', async () => {
+  const game = await createLiveGame(db, { hostName: 'Host' });
+  const gameId = game.game.id;
+  const host = game.game.hostPlayerId!;
+  const saved = await updateLivePlayer(db, {
+    gameId, actorLabel: null, clientEventId: crypto.randomUUID(), playerId: host, status: 'removed',
+  });
+  expect(saved.game.hostPlayerId).toBeNull();
+  expect(saved.players.find((p) => p.playerId === host)).toMatchObject({ status: 'removed', isHost: false });
 });

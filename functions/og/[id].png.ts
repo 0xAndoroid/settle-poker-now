@@ -37,9 +37,10 @@ let resvgInitialized: Promise<void> | null = null;
 let cachedFontBytes: Uint8Array | null = null;
 
 async function ensureResvgInitialized(): Promise<void> {
-  if (resvgInitialized === null) {
-    resvgInitialized = initWasm(resvgWasm);
-  }
+  resvgInitialized ??= initWasm(resvgWasm).catch((err: unknown) => {
+    resvgInitialized = null;
+    throw err;
+  });
   await resvgInitialized;
 }
 

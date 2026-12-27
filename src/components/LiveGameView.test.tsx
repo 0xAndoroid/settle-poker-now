@@ -126,6 +126,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('counts only players still at the table in the title, hero and tab', async () => {
+  const [alex, bea] = makeSnapshot().players;
+  const snap = makeSnapshot({
+    players: [alex!, bea!, { ...bea!, playerId: 'p3', name: 'Cal', status: 'removed', sortOrder: 2 }],
+  });
+  vi.spyOn(storage, 'getCachedLiveSnapshot').mockResolvedValue(null);
+  vi.spyOn(storage, 'putCachedLiveSnapshot').mockResolvedValue(undefined);
+  vi.spyOn(storage, 'listLiveOutboxItems').mockResolvedValue([]);
+  vi.spyOn(liveApi, 'fetchLiveGameRemote').mockResolvedValue(snap);
+  vi.mocked(window.matchMedia).mockImplementation((query) =>
+    ({ matches: query !== '(min-width: 1000px)', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+
+  await act(async () => {
+    root.render(
+      <LiveGameView
+        gameId="live123"
+        onFinished={() => undefined}
+        pushToast={() => undefined}
+        confirm={async () => false}
+      />
+    );
+  });
+
+  expect(document.title).toMatch(/^Live · 2 players · /);
+  expect(container.textContent).toContain('2 players, Alex hosts');
+  expect(container.querySelector('#tab-table')?.textContent).toBe('Table2');
+});
+
 describe('LiveGameView failure visibility', () => {
   it('keeps unsaved and failed local outbox changes visible above See who pays whom when finalized', async () => {
     const finalizedSnap = makeSnapshot({ status: 'finalized', finalizedGameId: 'fin12345' });

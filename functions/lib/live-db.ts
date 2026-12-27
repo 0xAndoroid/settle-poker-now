@@ -484,14 +484,22 @@ export async function updateLivePlayer(
   if (args.status && !['active', 'cashed_out', 'busted', 'removed'].includes(args.status)) {
     throw new LiveValidationError('Invalid player status.');
   }
-  if (args.status === 'removed') {
+  const removing = args.status === 'removed';
+  if (removing) {
+    if (args.isHost === true) {
+      throw new LiveValidationError('A player who left cannot host.');
+    }
     const hasEntries = snapshot.entries.some(
-      (entry) => entry.playerId === args.playerId && entry.voidedAt === null
+      (entry) =>
+        entry.voidedAt === null &&
+        (entry.playerId === args.playerId || entry.toPlayerId === args.playerId)
     );
     if (hasEntries) {
       throw new LiveValidationError('Undo this player’s entries first.');
     }
   }
+  const clearHost = (args.isHost === false || removing) &&
+    (player.isHost || snapshot.game.hostPlayerId === args.playerId);
 
   const nextName = args.name === undefined ? player.name : cleanName(args.name);
   if (args.name !== undefined) {
@@ -504,7 +512,7 @@ export async function updateLivePlayer(
     stmts.push(
       db.prepare(`UPDATE live_players SET is_host = 0 WHERE game_id = ? AND ${when.sql}`).bind(args.gameId, ...when.values)
     );
-  } else if (args.isHost === false && player.isHost) {
+  } else if (clearHost) {
     stmts.push(
       db.prepare(`UPDATE live_games SET host_player_id = NULL WHERE id = ? AND ${when.sql}`).bind(args.gameId, ...when.values)
     );
@@ -520,7 +528,7 @@ export async function updateLivePlayer(
         nextName,
         nextStatus,
         args.isHost === true ? 1 : 0,
-        args.isHost === false ? 1 : 0,
+        clearHost ? 1 : 0,
         now,
         args.gameId,
         args.playerId,

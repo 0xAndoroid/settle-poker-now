@@ -457,14 +457,22 @@ function ResultTag({ summary }: { summary: LivePlayerSummary }) {
   );
 }
 
-/** `lost` puts the result here when a button stands where its tag would be. */
-function describeMoney(summary: LivePlayerSummary, lost: boolean): string {
+/**
+ * `showResult` puts the result here when a button stands where its tag would be.
+ * A winner can still be offered a loss button when prior credits exceed their winnings.
+ */
+function describeMoney(summary: LivePlayerSummary, showResult: boolean): string {
+  const net = summary.netCents;
   const parts = [
     summary.buyInCents > 0 ? `In for ${formatDollars(summary.buyInCents)}` : 'No buy-in yet',
-    lost
+    showResult
       ? summary.status === 'busted'
         ? 'busted'
-        : `lost ${formatDollars(-summary.netCents)}`
+        : net < 0
+          ? `lost ${formatDollars(-net)}`
+          : net > 0
+            ? `won ${formatDollars(net)}`
+            : 'even'
       : summary.cashOutCents > 0
         ? `out with ${formatDollars(summary.cashOutCents)}`
         : '',

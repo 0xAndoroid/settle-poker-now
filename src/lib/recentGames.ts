@@ -1,6 +1,7 @@
 import { buildCanonicalMap, countPeople } from './aliases';
 import { encodeHash } from './hashState';
 import { formatDay } from './dates';
+import { activeLivePlayers } from './livePlayers';
 import { count, formatDollars } from './money';
 import { gamePath, liveGamePath } from './routing';
 import type { LiveGameSnapshot, ParsedLedger, PersistedGameSnapshot } from './types';
@@ -177,7 +178,7 @@ export function buildLiveRecentGameEntry(args: {
     label: gameLabel({
       title: game.title?.trim() || null,
       dateMs: game.createdAt,
-      playerCount: args.snapshot.players.length,
+      playerCount: activeLivePlayers(args.snapshot).length,
       amountCents,
       amountLabel: isActive ? 'in play' : 'buy-in',
       fallback: `Live ${game.id}`,

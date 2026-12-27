@@ -275,6 +275,28 @@ describe('projectPending', () => {
     expect(kevin?.buyInCents).toBe(5_000);
   });
 
+  it('recomputes a player status when a queued undo voids a final cashout or a rebuy', () => {
+    const final = (id: string, amountCents: number): LiveEntry =>
+      ({ ...entry(id, 'kevin', amountCents), entryType: 'cash_out', isFinal: true });
+    const undo = (entryId: string): LiveOutboxItem =>
+      ({ ...outboxItem(`undo_${entryId}`, 0), request: { kind: 'void_entry', entryId, body: {} } });
+    const busted = snapshot([entry('buy', 'kevin', 5_000), final('bust', 0)]);
+    busted.players[0]!.status = 'busted';
+    expect(projectPending(busted, [undo('bust')]).players[0]?.status).toBe('active');
+    const rebought = snapshot([entry('buy', 'kevin', 5_000), final('out', 4_000), entry('rebuy', 'kevin', 1_000)]);
+    expect(projectPending(rebought, [undo('rebuy')]).players[0]?.status).toBe('cashed_out');
+  });
+
+  it('clears the host when a queued change demotes them', () => {
+    const demote: LiveOutboxItem = {
+      ...outboxItem('demote', 0),
+      request: { kind: 'patch_player', playerId: 'kevin', body: { isHost: false } },
+    };
+    const projected = projectPending(snapshot([]), [demote]);
+    expect(projected.game.hostPlayerId).toBeNull();
+    expect(projected.players[0]?.isHost).toBe(false);
+  });
+
   it('does not double-count a pending entry the server already applied', () => {
     // The POST reached the server but the response was lost; a poll snapshot
     // already contains the entry (same clientEventId) while the outbox item
@@ -287,6 +309,32 @@ describe('projectPending', () => {
     expect(projected.entries).toHaveLength(1);
   });
 
+});
+
+it('allows a bank count after an offline bank total is queued', async () => {
+  const root = createRoot(document.createElement('div'));
+  const rows: LiveOutboxItem[] = [];
+  let live!: ReturnType<typeof useLiveGame>;
+  function Game() {
+    live = useLiveGame('live1');
+    return null;
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ game: snapshot([]) })));
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  vi.spyOn(storage, 'listLiveOutboxItems').mockImplementation(async () => [...rows]);
+  vi.spyOn(storage, 'putLiveOutboxItem').mockImplementation(async (item) => { rows.push(item); });
+  try {
+    await act(async () => root.render(createElement(Game)));
+    await act(async () => live.addChipCheckpoint({ checkpointType: 'set_bank_total', amountCents: 50_000 }));
+    expect(live.state.game?.bankSummary.totalChipBankCents).toBe(50_000);
+    await act(async () => live.addChipCheckpoint({ checkpointType: 'verify_bank_count', amountCents: 50_000 }));
+    expect(rows.map((row) => row.request.kind)).toEqual(['chip_checkpoint', 'chip_checkpoint']);
+  } finally {
+    act(() => root.unmount());
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('stops polling after the live table is not found', async () => {

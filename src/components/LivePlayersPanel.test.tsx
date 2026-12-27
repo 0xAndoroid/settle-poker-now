@@ -2,7 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import type { LiveEntry, LiveEntryInput, LiveGameSnapshot } from '@/lib/types';
+import { deriveLiveBankSummary, deriveLivePlayerSummaries } from '@/lib/liveProjection';
+import type { LiveEntry, LiveEntryInput, LiveGameSnapshot, LivePlayer } from '@/lib/types';
 import { LivePlayersPanel, type OpenEntry } from './LivePlayersPanel';
 
 function table() {
@@ -100,5 +101,60 @@ it('Busted restores a final zero cash-out and waits for Save', async () => {
     });
   } finally {
     close();
+  }
+});
+
+it('shows a winner offered a loss button as a win, not a negative loss', () => {
+  const player = (playerId: string, status: LivePlayer['status']): LivePlayer => ({
+    gameId: 'g', playerId, name: playerId, isHost: playerId === 'Host', status, sortOrder: 0,
+    createdAt: 0, updatedAt: 0,
+  });
+  let at = 0;
+  const row = (playerId: string, entryType: LiveEntry['entryType'], amountCents: number,
+    extra: Partial<LiveEntry> = {}): LiveEntry => ({
+    id: `e${++at}`, gameId: 'g', playerId, entryType, amountCents, toPlayerId: null,
+    paymentMethod: null, isFinal: entryType === 'cash_out', note: null, clientEventId: `e${at}`,
+    createdAt: at, createdBy: null, voidedAt: null, voidedBy: null, voidReason: null, ...extra,
+  });
+  const players = [player('Host', 'cashed_out'), player('Ann', 'cashed_out'), player('Bo', 'busted')];
+  const entries = [
+    row('Host', 'buy_in', 10_000), row('Ann', 'buy_in', 10_000), row('Bo', 'buy_in', 10_000),
+    row('Bo', 'prior_payment', 3_000, { toPlayerId: 'Ann' }),
+    row('Ann', 'cash_out', 12_000), row('Bo', 'cash_out', 0), row('Host', 'cash_out', 18_000),
+  ];
+  const game = {
+    id: 'g', status: 'active', hostPlayerId: 'Host', title: null, note: null, totalChipBankCents: null,
+    version: 1, createdAt: 0, updatedAt: 0, finalizedAt: null, finalizedGameId: null,
+  } as const;
+  const snapshot: LiveGameSnapshot = {
+    game, players, entries, chipCheckpoints: [], audit: [],
+    playerSummaries: deriveLivePlayerSummaries(players, entries),
+    bankSummary: deriveLiveBankSummary(game, entries, []),
+  };
+  const view = document.createElement('div');
+  const root = createRoot(view);
+  try {
+    act(() =>
+      root.render(
+        <LivePlayersPanel
+          snapshot={snapshot}
+          roundToDollars
+          entry={null}
+          onOpenEntry={() => undefined}
+          onCloseEntry={() => undefined}
+          onError={() => undefined}
+          confirm={async () => false}
+          onAddPlayer={async () => undefined}
+          onUpdatePlayer={async () => undefined}
+          onAddEntry={async () => undefined}
+          onVoidEntry={async () => undefined}
+        />
+      )
+    );
+    const ann = view.querySelector('#player-Ann')!;
+    expect(ann.querySelector('button[aria-label^="Record"]')?.textContent).toBe('Record $10');
+    expect(ann.querySelector('.caption.num')?.textContent).toBe('In for $100, won $20, got $30');
+  } finally {
+    act(() => root.unmount());
   }
 });

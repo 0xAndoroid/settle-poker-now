@@ -420,6 +420,9 @@ export function projectPending(
         if (request.body.isHost === true) {
           for (const p of players) p.isHost = p.playerId === request.playerId;
           game.hostPlayerId = request.playerId;
+        } else if (request.body.isHost === false && player.isHost) {
+          player.isHost = false;
+          game.hostPlayerId = null;
         }
       }
     } else if (request.kind === 'add_entry') {
@@ -434,9 +437,10 @@ export function projectPending(
       );
     } else if (request.kind === 'void_entry') {
       const entry = entries.find((row) => row.id === request.entryId);
-      if (entry) {
+      if (entry && entry.voidedAt === null) {
         entry.voidedAt = createdAt;
         entry.voidReason = request.body.voidReason ?? null;
+        recalcPendingPlayerStatus(players, entries, entry.playerId);
       }
     } else {
       if (request.body.checkpointType === 'set_bank_total') {
@@ -500,6 +504,23 @@ function applyPendingPlayerStatus(
   }
   if (entryType === 'cash_out' && isFinal) {
     player.status = amountCents === 0 ? 'busted' : 'cashed_out';
+  }
+}
+
+/** Mirrors `recalcPlayerStatusStmt` in functions/lib/live-db.ts; entry order stands in for rowid. */
+function recalcPendingPlayerStatus(players: LivePlayer[], entries: LiveEntry[], playerId: string): void {
+  const player = players.find((row) => row.playerId === playerId);
+  if (!player) return;
+  let latest: LiveEntry | null = null;
+  for (const entry of entries) {
+    if (entry.playerId !== playerId || entry.voidedAt !== null) continue;
+    if (entry.entryType !== 'buy_in' && !(entry.entryType === 'cash_out' && entry.isFinal)) continue;
+    if (latest === null || entry.createdAt >= latest.createdAt) latest = entry;
+  }
+  if (latest) {
+    player.status = latest.entryType === 'buy_in' ? 'active' : latest.amountCents === 0 ? 'busted' : 'cashed_out';
+  } else if (player.status === 'busted' || player.status === 'cashed_out') {
+    player.status = 'active';
   }
 }
 

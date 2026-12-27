@@ -158,7 +158,7 @@ export function Segments<K extends string>({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = STEP[event.key];
-    if (!step) return;
+    if (!step || disabled) return;
     event.preventDefault();
     const next = step(at, segments.length - 1);
     onChange(segments[next]!.key);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildLiveRecentGameEntry,
   markRecentGameMissing,
   readRecentGames,
   removeRecentGame,
@@ -7,6 +8,7 @@ import {
   upsertRecentGame,
   type RecentGameEntry,
 } from './recentGames';
+import type { LiveGameSnapshot } from './types';
 
 class MemoryStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
   private readonly values = new Map<string, string>();
@@ -153,4 +155,16 @@ describe('recentGames storage', () => {
       },
     ]);
   });
+});
+
+it('counts only players still at a live table in its recent label', () => {
+  const player = (playerId: string, status: 'active' | 'removed') =>
+    ({ playerId, name: playerId, sortOrder: 0, status });
+  const snapshot = {
+    game: { id: 'live1', status: 'active', title: 'Friday', createdAt: Date.UTC(2026, 5, 12, 12) },
+    players: [player('a', 'active'), player('b', 'active'), player('c', 'removed')],
+    playerSummaries: [],
+    bankSummary: { chipsInPlayCents: 0 },
+  } as unknown as LiveGameSnapshot;
+  expect(buildLiveRecentGameEntry({ snapshot, visitedAt: 1 }).label).toContain('2 players');
 });

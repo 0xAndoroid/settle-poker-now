@@ -126,7 +126,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
   useEffect(() => {
     if (!snapshot) return;
     const { shortLine } = describeInPlay(snapshot.bankSummary.chipsInPlayCents);
-    document.title = `Live · ${count(snapshot.players.length, 'player')} · ${shortLine}`;
+    document.title = `Live · ${count(activeLivePlayers(snapshot).length, 'player')} · ${shortLine}`;
   }, [snapshot]);
 
   useEffect(() => {
@@ -201,7 +201,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
   };
 
   if (game.status === 'finalized' && game.finalizedGameId) {
-    const serverPlayerCount = live.state.serverGame?.players.length ?? players.length;
+    const serverPlayerCount = activeLivePlayers(live.state.serverGame ?? snapshot).length;
     const unsavedItems = live.outboxItems.filter((item) => item.status !== 'synced');
     if (unsavedItems.length === 0) {
       return (
@@ -340,7 +340,7 @@ export function LiveGameView({ gameId, onFinished, pushToast, confirm }: LiveGam
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: 'table', label: 'Table', count: snapshot.playerSummaries.length },
+          { key: 'table', label: 'Table', count: activeLivePlayers(snapshot).length },
           {
             key: 'bank',
             label: 'Bank',
@@ -477,7 +477,8 @@ function LiveHero({
   const allOut =
     boughtIn > 0 &&
     playerSummaries.every((summary) => summary.buyInCents === 0 || summary.hasFinalCashout);
-  const empty = players.length === 0;
+  const playerCount = activeLivePlayers(snapshot).length;
+  const empty = playerCount === 0;
   const inPlay = describeInPlay(bankSummary.chipsInPlayCents);
   // That takes a whole sentence, which stands under the figure.
   const { overdrawn } = inPlay;
@@ -510,7 +511,7 @@ function LiveHero({
         empty
           ? 'Add players as they sit down.'
           : [
-              count(players.length, 'player'),
+              count(playerCount, 'player'),
               allOut ? `${formatDollars(boughtIn)} bought in` : host && `${host.name} hosts`,
             ]
               .filter(Boolean)
