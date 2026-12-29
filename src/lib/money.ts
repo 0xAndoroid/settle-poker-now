@@ -5,9 +5,11 @@ const cents = new Intl.NumberFormat('en-US', {
 const dollars = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 
 export function centsFromDollarsString(input: string): number {
-  const trimmed = input.trim().replace(/[$,\s]/g, '');
-  if (!trimmed) return 0;
-  const num = Number(trimmed);
+  const text = input.replace(/[$\s]/g, '');
+  if (!text) return 0;
+  const isGrouped = /^-?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(text);
+  // A decimal keyboard has a comma and no point where the phone's region writes 16,35.
+  const num = Number(isGrouped ? text.replaceAll(',', '') : text.replace(/,(\d{0,2})$/, '.$1'));
   if (!Number.isFinite(num)) {
     throw new Error('Enter an amount in dollars, like 40 or 12.50.');
   }

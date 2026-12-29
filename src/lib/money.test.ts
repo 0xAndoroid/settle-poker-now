@@ -9,6 +9,15 @@ describe('money', () => {
     expect(centsFromDollarsString('')).toBe(0);
   });
 
+  it('reads a comma before one or two last digits as the decimal point', () => {
+    expect(centsFromDollarsString('16,35')).toBe(1635);
+    expect(centsFromDollarsString('$1234,5')).toBe(123450);
+    expect(centsFromDollarsString('1,234')).toBe(123400);
+    for (const unclear of ['1.234,56', '1,2,34', '1234,567', '0,500']) {
+      expect(() => centsFromDollarsString(unclear)).toThrow('Enter an amount in dollars');
+    }
+  });
+
   it('throws on garbage input', () => {
     expect(() => centsFromDollarsString('abc')).toThrow('Enter an amount in dollars');
   });
